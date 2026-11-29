@@ -142,3 +142,11 @@ CONTROL_CHANGE_LABELS = {
     "include_in_redistribution": "Include in redistribution",
     "eligible_redistribution_shares": "Eligible redistribution shares",
 }
+
+
+# App sign-in sessions. After Google sign-in the API issues its own signed
+# token that lasts this many days (renewed while the app is used), since
+# Google's own ID tokens last only an hour. The signing key comes from
+# STOCK_MONITOR_SESSION_SECRET, or is derived from PRICE_IMPORT_SECRET.
+SESSION_DAYS = int(os.getenv("STOCK_MONITOR_SESSION_DAYS", "30"))
+SESSION_SECRET = os.getenv("STOCK_MONITOR_SESSION_SECRET", "").strip()

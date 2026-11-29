@@ -73,6 +73,11 @@ export function fetchAuthConfig() {
   return request('/api/auth/config')
 }
 
+// Exchange the current sign-in for the app's own long-lived session token.
+export function createAuthSession() {
+  return request('/api/auth/session', { method: 'POST' })
+}
+
 export function fetchAuthUser() {
   return request('/api/auth/me')
 }

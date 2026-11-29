@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { fetchAuthConfig, fetchAuthUser, onAuthExpired, setAuthToken } from '../lib/api'
+import { createAuthSession, fetchAuthConfig, fetchAuthUser, onAuthExpired, setAuthToken } from '../lib/api'
 
 const GOOGLE_SCRIPT_SRC = 'https://accounts.google.com/gsi/client'
 
@@ -46,12 +46,18 @@ function loadGoogleScript() {
   })
 }
 
-// The Google ID token is kept for this browser tab only (sessionStorage), so
-// reloading does not ask to sign in again. It is cleared when the tab closes,
-// on sign-out, and when it expires.
-const TOKEN_STORAGE_KEY = 'stock-monitor.google-id-token'
-// Renew this long before the token expires (Google ID tokens last one hour).
+// After Google sign-in (whose ID tokens last an hour) the API issues the
+// app's own session token, good for 30 days and renewed at most once a day
+// while the app is used. It is kept in this browser (localStorage) so a new
+// tab or a restart stays signed in, and cleared on sign-out or expiry.
+const TOKEN_STORAGE_KEY = 'stock-monitor.session-token'
+const LEGACY_TOKEN_STORAGE_KEY = 'stock-monitor.google-id-token'
+// Renew a Google ID token this long before it expires.
 const RENEW_BEFORE_EXPIRY_MS = 5 * 60 * 1000
+// Renew the app session once it is this old.
+const SESSION_RENEW_AFTER_MS = 24 * 60 * 60 * 1000
+// setTimeout cannot wait longer than this (about 24.8 days).
+const MAX_TIMER_MS = 2 ** 31 - 1
 // Ignore a stored token with less than this much time left.
 const MIN_REMAINING_MS = 60 * 1000
 
@@ -60,9 +66,19 @@ function tokenExpiresAt(token) {
   return Number.isFinite(exp) ? exp * 1000 : 0
 }
 
+function isAppSession(token) {
+  return decodeJwtPayload(token)?.iss === 'stock-monitor'
+}
+
+function sessionAge(token) {
+  const iat = Number(decodeJwtPayload(token)?.iat)
+  return Number.isFinite(iat) ? Date.now() - iat * 1000 : Infinity
+}
+
 function readStoredToken() {
   try {
-    const token = window.sessionStorage.getItem(TOKEN_STORAGE_KEY) || ''
+    window.sessionStorage.removeItem(LEGACY_TOKEN_STORAGE_KEY)
+    const token = window.localStorage.getItem(TOKEN_STORAGE_KEY) || ''
     return tokenExpiresAt(token) - Date.now() > MIN_REMAINING_MS ? token : ''
   } catch {
     return ''
@@ -71,8 +87,8 @@ function readStoredToken() {
 
 function storeToken(token) {
   try {
-    if (token) window.sessionStorage.setItem(TOKEN_STORAGE_KEY, token)
-    else window.sessionStorage.removeItem(TOKEN_STORAGE_KEY)
+    if (token) window.localStorage.setItem(TOKEN_STORAGE_KEY, token)
+    else window.localStorage.removeItem(TOKEN_STORAGE_KEY)
   } catch {
     // Storage can be unavailable (private mode); sign-in still works per page load.
   }
@@ -96,8 +112,23 @@ export function AuthProvider({ children }) {
     storeToken('')
   }, [])
 
-  // Accept a Google ID token: from the sign-in button, automatic sign-in,
-  // renewal, or this tab's stored session.
+  // Swap the current token for a fresh 30-day app session. If the server
+  // cannot issue one, the current token stays in use.
+  const renewSession = useCallback(async () => {
+    try {
+      const session = await createAuthSession()
+      if (session?.token) {
+        setToken(session.token)
+        setAuthToken(session.token)
+        storeToken(session.token)
+      }
+    } catch {
+      // Keep the current token; a 401 later returns to the sign-in screen.
+    }
+  }, [])
+
+  // Accept a token: a Google ID token from the sign-in button or automatic
+  // sign-in, or the app session stored in this browser.
   const acceptCredential = useCallback(
     async (credential) => {
       const claims = decodeJwtPayload(credential)
@@ -107,6 +138,7 @@ export function AuthProvider({ children }) {
       storeToken(credential)
       try {
         const profile = await fetchAuthUser()
+        if (!isAppSession(credential) || sessionAge(credential) > SESSION_RENEW_AFTER_MS) await renewSession()
         setUser({
           email: profile?.email || claims?.email || '',
           name: profile?.name || claims?.name || claims?.email || '',
@@ -119,7 +151,7 @@ export function AuthProvider({ children }) {
         setError(err instanceof Error ? err.message : 'Sign-in is not allowed')
       }
     },
-    [clearSession],
+    [clearSession, renewSession],
   )
 
   useEffect(() => {
@@ -213,15 +245,24 @@ export function AuthProvider({ children }) {
     const expiresAt = tokenExpiresAt(token)
     if (!expiresAt) return undefined
     const now = Date.now()
+    // App session: renew once it is a day old (for a tab left open), so it
+    // keeps rolling forward while the app is used.
+    const appSession = isAppSession(token)
+    const renewIn = appSession
+      ? Math.max(0, SESSION_RENEW_AFTER_MS - sessionAge(token))
+      : Math.max(0, expiresAt - RENEW_BEFORE_EXPIRY_MS - now)
     const renewTimer = setTimeout(() => {
-      if (window.google?.accounts?.id) window.google.accounts.id.prompt()
-    }, Math.max(0, expiresAt - RENEW_BEFORE_EXPIRY_MS - now))
-    const expireTimer = setTimeout(() => clearSession(), Math.max(0, expiresAt - now))
+      if (appSession) renewSession()
+      else if (window.google?.accounts?.id) window.google.accounts.id.prompt()
+    }, Math.min(renewIn, MAX_TIMER_MS))
+    // Longer than a timer can wait: the server's 401 signs out instead.
+    const expireIn = Math.max(0, expiresAt - now)
+    const expireTimer = expireIn <= MAX_TIMER_MS ? setTimeout(() => clearSession(), expireIn) : null
     return () => {
       clearTimeout(renewTimer)
-      clearTimeout(expireTimer)
+      if (expireTimer) clearTimeout(expireTimer)
     }
-  }, [token, clearSession])
+  }, [token, clearSession, renewSession])
 
   const value = useMemo(
     () => ({
