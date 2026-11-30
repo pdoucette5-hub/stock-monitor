@@ -27,6 +27,9 @@ from backend.utils import normalize_ticker
 
 router = APIRouter()
 
+# Compared with the portfolio on the Holdings summary.
+BENCHMARK_TICKER = "SPY"
+
 
 @router.post("/api/prices/import")
 def import_price_history(
@@ -165,10 +168,14 @@ def sample_intraday_prices(
         raise HTTPException(status_code=403, detail="Invalid import secret")
 
     shares_by_mode = build_management_snapshot()["shares_by_mode"]
+    # SPY is sampled too, so Today can compare the portfolio with the S&P 500.
     tickers = sorted(
-        ticker
-        for ticker, shares in shares_by_mode.items()
-        if float(shares.get("managed", 0.0)) + float(shares.get("track", 0.0)) > 0
+        {
+            ticker
+            for ticker, shares in shares_by_mode.items()
+            if float(shares.get("managed", 0.0)) + float(shares.get("track", 0.0)) > 0
+        }
+        | {BENCHMARK_TICKER}
     )
     samples: list[dict[str, Any]] = []
     errors: dict[str, str] = {}
