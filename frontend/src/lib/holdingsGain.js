@@ -372,13 +372,25 @@ export function periodGainFromHoldings(rows, history, trades) {
 // paid with new money from outside. Dividends (and interest on the money
 // market fund) count as gain. Returns the cash at the start and end, the
 // dividends received, and the new money added during the period.
+const TRANSFER_TYPES = new Set(['transfer_in', 'adjustment', 'transfer_out'])
+
 export function cashActivity(trades, cashStart, startDate) {
   const balances = { ...(cashStart || {}) }
   const start = Object.values(balances).reduce((sum, value) => sum + (Number(value) || 0), 0)
   const events = []
+  // Shares moved in from outside (e.g. a rollover) are money put in at their
+  // value that day, and shares moved out are money taken out; no cash moves.
+  // Same rule as the Matthew tracker's capital base.
+  const transfers = []
   for (const entries of Object.values(trades || {})) {
     for (const trade of entries || []) {
       const date = String(trade?.date || '').slice(0, 10)
+      const type = String(trade?.type || '').toLowerCase()
+      if (TRANSFER_TYPES.has(type)) {
+        const value = Math.abs(Number(trade?.shares) || 0) * (Number(trade?.price_per_share) || 0)
+        if (date && date > startDate && value > 0) transfers.push({ date, amount: type === 'transfer_out' ? -value : value })
+        continue
+      }
       const cash = Number(trade?.cash)
       if (!date || date <= startDate || !Number.isFinite(cash) || cash === 0) continue
       events.push({ date, cash, account: trade.account || '', income: trade.type === 'dividend' || trade.type === 'interest' })
@@ -409,6 +421,13 @@ export function cashActivity(trades, cashStart, startDate) {
     if (cashByDate.at(-1)?.date === event.date) cashByDate.at(-1).total = total
     else cashByDate.push({ date: event.date, total })
   }
+  for (const transfer of transfers) {
+    newMoney += transfer.amount
+    const sameDay = deposits.find((deposit) => deposit.date === transfer.date)
+    if (sameDay) sameDay.amount += transfer.amount
+    else deposits.push({ ...transfer })
+  }
+  deposits.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
   const end = Object.values(balances).reduce((sum, value) => sum + (Number(value) || 0), 0)
   return { start, end, dividends, newMoney, deposits, income, cashByDate }
 }
@@ -517,10 +536,11 @@ export function depositMatchedGain(points, { startDate, startAmount = 0, deposit
   }
   let shares = 0
   let invested = 0
+  // A negative amount (shares moved out) sells the benchmark the same day.
   const buy = (date, amount) => {
-    if (!(amount > 0)) return
-    shares += amount / closeOn(date)
-    invested += amount
+    if (!amount) return
+    shares = Math.max(shares + amount / closeOn(date), 0)
+    invested = Math.max(invested + amount, 0)
   }
   buy(startDate, Number(startAmount) || 0)
   for (const deposit of deposits || []) buy(String(deposit.date).slice(0, 10), Number(deposit.amount))

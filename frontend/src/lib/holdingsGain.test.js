@@ -369,3 +369,22 @@ test('cash activity lists each day of new money', () => {
   assert.deepEqual(c.deposits, [{ date: '2026-10-02', amount: 400 }, { date: '2026-10-04', amount: 50 }])
   near(c.newMoney, 450, 'total matches')
 })
+
+test('shares transferred in are money put in at their value; transferred out, taken out', () => {
+  const trades = {
+    A: [
+      { date: '2026-10-02', type: 'transfer_in', shares: 10, price_per_share: 300, cash: 0, account: 'Rollover' },
+      { date: '2026-10-03', type: 'buy', shares: 1, price_per_share: 100, cash: -100, account: 'Roth' },
+    ],
+    B: [{ date: '2026-10-04', type: 'transfer_out', shares: 2, price_per_share: 50, cash: 0, account: 'Rollover' }],
+  }
+  const c = cashActivity(trades, {}, '2026-10-01')
+  near(c.newMoney, 3000 + 100 - 100, 'transfer in + buy - transfer out')
+  assert.deepEqual(c.deposits, [{ date: '2026-10-02', amount: 3000 }, { date: '2026-10-03', amount: 100 }, { date: '2026-10-04', amount: -100 }])
+  near(c.end, 0, 'transfers move no cash')
+  // The benchmark sells on the transfer out.
+  const spy = [{ date: '2026-10-01', close: 100 }, { date: '2026-10-02', close: 100 }, { date: '2026-10-03', close: 100 }, { date: '2026-10-04', close: 100 }, { date: '2026-10-05', close: 110 }]
+  const g = depositMatchedGain(spy, { startDate: '2026-10-01', startAmount: 0, deposits: c.deposits })
+  near(g.invested, 3000, 'invested net of the transfer out')
+  near(g.percent, 10, 'SPY +10% on the money still in')
+})
