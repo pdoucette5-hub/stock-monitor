@@ -100,6 +100,10 @@ def import_price_history(
         except (requests.RequestException, ValueError, KeyError) as exc:
             print(f"Benchmark history backfill unavailable: {exc}")
 
+        # A required ticker missing from the sheet's push: send the sheet its list.
+        from backend.sheets_service import sync_sheet_if_missing_required
+        sync_sheet_if_missing_required({str(row.ticker) for row in body.rows})
+
         result = upsert_price_rows(
             import_rows,
             default_source="googlefinance",

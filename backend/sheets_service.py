@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -87,6 +88,37 @@ def build_ticker_push_payload(tickers_config: dict[str, Any]) -> dict[str, Any]:
         "portfolio": sorted(portfolio_rows, key=lambda row: row["ticker"]),
         "watchlist": sorted(set(watchlist)),
     }
+
+
+_LAST_REQUIRED_SYNC = 0.0
+REQUIRED_SYNC_INTERVAL_SECONDS = 3600
+
+
+def sync_sheet_if_missing_required(pushed_tickers: set[str], push=None, now=None) -> bool:
+    """Add required tickers (SPY, ONEQ) to the price sheet when its push lacks one.
+
+    The sheet only prices the tickers it was last sent, and those are only sent
+    when someone syncs it, so a newly required ticker would never get closes.
+    Runs at most once an hour. (Not in a background thread: Cloud Run may pause
+    the CPU once the import has answered.)
+    """
+    global _LAST_REQUIRED_SYNC
+    missing = REQUIRED_PRICE_TICKERS - {_normalize_ticker(t) for t in pushed_tickers}
+    current = time.time() if now is None else now
+    if not missing or current - _LAST_REQUIRED_SYNC < REQUIRED_SYNC_INTERVAL_SECONDS:
+        return False
+    _LAST_REQUIRED_SYNC = current
+
+    try:
+        if push is not None:
+            push()
+        else:
+            from backend.tickers_config import get_effective_tickers_config
+            push_tickers_to_sheet(get_effective_tickers_config())
+        print(f"Synced price sheet tickers; it was missing {sorted(missing)}")
+    except Exception as exc:  # best effort: retried an hour later
+        print(f"Price sheet ticker sync failed: {exc}")
+    return True
 
 
 def push_tickers_to_sheet(tickers_config: dict[str, Any]) -> dict[str, Any]:
