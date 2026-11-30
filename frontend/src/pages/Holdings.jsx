@@ -364,14 +364,14 @@ export default function Holdings() {
     if (!tickerList) return; let cancelled = false; setLoadingHistory(true)
     fetchPriceComparison(fetchList, range).then((result) => { if (!cancelled) setHistory(result?.price_series || result?.series || {}) }).catch(() => { if (!cancelled) setHistory({}) }).finally(() => { if (!cancelled) setLoadingHistory(false) })
     return () => { cancelled = true }
-  }, [range, fetchList])
+  }, [range, tickerList, fetchList])
   // For Today, gains start from the previous close rather than the first intraday sample.
   const [dailyHistory, setDailyHistory] = useState({})
   useEffect(() => {
     if (range !== '1d' || !tickerList) return; let cancelled = false
     fetchPriceComparison(fetchList, '7d').then((result) => { if (!cancelled) setDailyHistory(result?.price_series || result?.series || {}) }).catch(() => { if (!cancelled) setDailyHistory({}) })
     return () => { cancelled = true }
-  }, [range, fetchList])
+  }, [range, tickerList, fetchList])
   // Today: while the US market is open and the page is visible, take a new
   // price sample every 5 minutes and reload today's prices, so the summary
   // and charts keep up. The latest sample becomes each stock's price.
@@ -397,17 +397,16 @@ export default function Holdings() {
     }
     const timer = setInterval(update, LIVE_REFRESH_MS)
     return () => { cancelled = true; clearInterval(timer) }
-  }, [range, full, fetchList])
+  }, [range, full, tickerList, fetchList])
   // Today on a weekend or holiday shows the last trading day.
   const sessionDay = useMemo(() => range === '1d' ? latestSessionDate(history) : null, [range, history])
   const gainHistory = useMemo(() => range === '1d' ? withPreviousClose(history, dailyHistory, sessionDay) : history, [range, history, dailyHistory, sessionDay])
   // The summary adds up only the listed holdings, so it gets the benchmark separately.
   const summaryHistory = useMemo(() => {
     if (rows.some((row) => row.ticker === BENCHMARK)) return gainHistory
-    const { [BENCHMARK]: _benchmark, ...rest } = gainHistory
-    return rest
+    return Object.fromEntries(Object.entries(gainHistory).filter(([symbol]) => symbol !== BENCHMARK))
   }, [gainHistory, rows])
-  const benchmarkGain = useMemo(() => gain(gainHistory[BENCHMARK]), [gainHistory])
+  const benchmarkPoints = gainHistory[BENCHMARK]
   const selected = rows.find((row) => row.ticker === ticker); const points = history[ticker] || []; const selectedGain = gainForRow(selected, gainHistory[ticker] || points, range)
   const selectTicker = (nextTicker) => {
     setTicker(nextTicker)
@@ -511,7 +510,7 @@ export default function Holdings() {
   }
 
   return <div className="mx-auto w-full max-w-[1600px] px-4 py-3 lg:px-6"><header className="mb-3 flex flex-wrap items-center justify-between gap-3"><h1 className="text-2xl font-bold tracking-tight text-slate-950">Holdings</h1><div className="flex items-center gap-2"><button type="button" onClick={updatePrices} disabled={loading || loadingHistory} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60">{loading || loadingHistory ? 'Updating…' : 'Update prices'}</button><button onClick={() => setAddOpen((v) => !v)} className="rounded-lg bg-slate-950 px-4 py-2 text-xs font-semibold text-white">+ Add holding</button><div className="relative"><button type="button" aria-label="More holdings actions" aria-expanded={maintenanceMenu} onClick={() => setMaintenanceMenu((v) => !v)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-lg leading-none text-slate-700">…</button>{maintenanceMenu && <div className="absolute right-0 top-11 z-30 w-52 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-xl">{full && <button type="button" onClick={() => { setMaintenanceMenu(false); sync() }} disabled={syncing} className="block w-full px-4 py-2 text-left text-sm hover:bg-slate-50 disabled:opacity-60">{syncing ? 'Syncing sheet…' : 'Sync Google Sheet'}</button>}{full && <button type="button" onClick={() => { setMaintenanceMenu(false); refreshEarnings() }} disabled={refreshingEarnings} className="block w-full px-4 py-2 text-left text-sm hover:bg-slate-50 disabled:opacity-60">{refreshingEarnings ? 'Refreshing earnings…' : 'Refresh earnings'}</button>}</div>}</div></div></header>
-    {full && rows.length > 0 && <HoldingsSummary rows={rows} history={summaryHistory} benchmarkGain={benchmarkGain} loadingBenchmark={loadingHistory} range={range} setRange={setRange} filter={filter} view={view} liveUpdatedAt={range === '1d' ? liveUpdatedAt : null} sessionDay={sessionDay} forecastPrefs={forecastPrefs} updateForecastPrefs={updateForecastPrefs} />}
+    {full && rows.length > 0 && <HoldingsSummary rows={rows} history={summaryHistory} benchmarkPoints={benchmarkPoints} loadingBenchmark={loadingHistory} range={range} setRange={setRange} filter={filter} view={view} liveUpdatedAt={range === '1d' ? liveUpdatedAt : null} sessionDay={sessionDay} forecastPrefs={forecastPrefs} updateForecastPrefs={updateForecastPrefs} />}
     {(error || formError) && <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{formError || error}</div>}
     {message && <div role="status" className="mb-4 flex justify-between rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900"><span>{message}</span><button onClick={() => setMessage(null)}>×</button></div>}
     {addOpen && <form onSubmit={add} className="mb-4 flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm"><label className="text-xs font-medium text-slate-600">Ticker<input autoFocus value={newTicker} onChange={(e) => setNewTicker(e.target.value.toUpperCase())} className={`mt-1 block w-32 ${inputClass}`} /></label><label className="text-xs font-medium text-slate-600">Shares<input type="number" min="0" step=".01" value={newShares} onChange={(e) => setNewShares(e.target.value)} className={`mt-1 block w-32 ${inputClass}`} /></label><button className="rounded-lg bg-slate-950 px-4 py-2 text-sm font-semibold text-white">Add</button><button type="button" onClick={() => setAddOpen(false)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm">Cancel</button></form>}
@@ -526,7 +525,7 @@ export default function Holdings() {
 // price move (see periodGainFromHoldings). Trades in the period come from the
 // transaction history, so buying and selling is never counted as gain. Follows
 // the period buttons and the holdings filter.
-function HoldingsSummary({ rows, history, benchmarkGain, loadingBenchmark, range, setRange, filter, view, liveUpdatedAt, sessionDay, forecastPrefs, updateForecastPrefs }) {
+function HoldingsSummary({ rows, history, benchmarkPoints, loadingBenchmark, range, setRange, filter, view, liveUpdatedAt, sessionDay, forecastPrefs, updateForecastPrefs }) {
   const stockRows = useMemo(() => rows.filter((row) => !NON_SECURITIES.has(row.ticker)), [rows])
   const stockValue = useMemo(() => summarizeHoldings(stockRows, history, range).totalValue, [stockRows, history, range])
   const modes = PERFORMANCE_MODES_FOR_FILTER[filter]
@@ -573,6 +572,22 @@ function HoldingsSummary({ rows, history, benchmarkGain, loadingBenchmark, range
     const [day, stamp] = point.key.split('T')
     return { date: day, timestamp: stamp ? Number(stamp) : null, close: point.value, label: range === '1d' && !stamp ? 'Prev close' : undefined }
   })), [result, range, state.loadedAt, sessionDay])
+  // The S&P 500 over the same days as the portfolio: from its first day with
+  // any value, so a portfolio younger than the range is not compared with
+  // years of S&P it was not around for.
+  const portfolioStart = useMemo(() => {
+    const first = (result?.series || []).find((point) => point.key !== '~' && Number(point.value) > 0)
+    return first ? first.key.slice(0, 10) : null
+  }, [result])
+  const benchmarkGain = useMemo(() => {
+    const points = benchmarkPoints || []
+    if (!portfolioStart) return null
+    const from = points.filter((point) => String(point?.date || '').slice(0, 10) >= portfolioStart)
+    // The portfolio's first day may be a non-trading day: start from the close before it.
+    const before = points.filter((point) => String(point?.date || '').slice(0, 10) < portfolioStart).at(-1)
+    return gain(before && String(from[0]?.date || '').slice(0, 10) !== portfolioStart ? [before, ...from] : from)
+  }, [benchmarkPoints, portfolioStart])
+  const benchmarkSince = portfolioStart && benchmarkPoints?.length && portfolioStart > String(benchmarkPoints[0]?.date || '').slice(0, 10) ? portfolioStart : null
   const cash = result?.cashEnd ?? null
   const totalValue = stockValue + (cash || 0)
   // Forecast lines for the total: each holding's value compounds at its own
@@ -608,7 +623,7 @@ function HoldingsSummary({ rows, history, benchmarkGain, loadingBenchmark, range
     <div className="grid gap-x-6 gap-y-4 md:grid-cols-[230px_minmax(0,1fr)]">
     <div className="flex flex-col justify-center gap-5">
       <div><div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Total value</div><div className="text-2xl font-black text-slate-950">{formatMoney(totalValue)}</div>{cash != null && <div className="text-[11px] text-slate-500">incl. {formatMoney(cash)} cash</div>}</div>
-      <div><div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Gain / loss · {rangeLabel}</div><div className={`text-2xl font-black ${tone}`}>{!modes ? '—' : loading ? '…' : change == null ? '—' : `${change >= 0 ? '+' : ''}${formatMoney(change)}`}<span className="ml-2 whitespace-nowrap text-base font-bold">{modes && !loading && result ? percent(result.percent, 2) : ''}</span></div><div className="mt-1 text-xs text-slate-500" title="S&P 500 price change over the same period, through SPY (dividends not included)">S&amp;P 500 <span className={`font-bold ${benchmarkGain ? benchmarkGain.percent >= 0 ? 'text-emerald-600' : 'text-red-600' : ''}`}>{benchmarkGain ? percent(benchmarkGain.percent, 2) : loadingBenchmark ? '…' : '—'}</span>{benchmarkGain && modes && !loading && result && Number.isFinite(result.percent) && <span title="Your gain minus the S&P 500's, in percentage points"> · you {result.percent - benchmarkGain.percent >= 0 ? '+' : '−'}{Math.abs(result.percent - benchmarkGain.percent).toFixed(2)} pts</span>}</div></div>
+      <div><div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Gain / loss · {rangeLabel}</div><div className={`text-2xl font-black ${tone}`}>{!modes ? '—' : loading ? '…' : change == null ? '—' : `${change >= 0 ? '+' : ''}${formatMoney(change)}`}<span className="ml-2 whitespace-nowrap text-base font-bold">{modes && !loading && result ? percent(result.percent, 2) : ''}</span></div><div className="mt-1 text-xs text-slate-500" title={`S&P 500 price change over the same days as the portfolio${benchmarkSince ? `, from ${new Date(`${benchmarkSince}T12:00:00`).toLocaleDateString()} when it starts` : ''}, through SPY (dividends not included)`}>S&amp;P 500{benchmarkSince ? ` since ${new Date(`${benchmarkSince}T12:00:00`).toLocaleDateString(undefined, { month: 'short', year: 'numeric' })}` : ''} <span className={`font-bold ${benchmarkGain ? benchmarkGain.percent >= 0 ? 'text-emerald-600' : 'text-red-600' : ''}`}>{benchmarkGain ? percent(benchmarkGain.percent, 2) : loadingBenchmark || loading ? '…' : '—'}</span>{benchmarkGain && modes && !loading && result && Number.isFinite(result.percent) && <span title="Your gain minus the S&P 500's, in percentage points"> · you {result.percent - benchmarkGain.percent >= 0 ? '+' : '−'}{Math.abs(result.percent - benchmarkGain.percent).toFixed(2)} pts</span>}</div></div>
       <div className="text-xs text-slate-500"><div>{filterLabel} · {rows.length} positions</div>{liveUpdatedAt && <div>Live · updated {liveUpdatedAt.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</div>}{note && <div>{note}</div>}</div>
     </div>
     <div className="min-w-0">{loading ? <div className="flex h-64 items-center justify-center text-sm text-slate-500">Loading…</div> : <Chart points={chartPoints} positive={(change ?? 0) >= 0} compact fill heightClass="h-64" label="Portfolio value over the period" empty="No price history for this period." projections={projections} projectUntil={projectUntil} logScale={forecastPrefs.log} />}</div>
