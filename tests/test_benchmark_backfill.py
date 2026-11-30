@@ -32,11 +32,11 @@ class BenchmarkBackfillTests(unittest.TestCase):
         calls = []
         store = {
             "SPY": self.full("SPY", date(2025, 5, 27), date(2026, 11, 27)),
-            "QQQ": self.full("QQQ", date(2025, 5, 27), date(2026, 5, 22)),
+            "ONEQ": self.full("ONEQ", date(2025, 5, 27), date(2026, 5, 22)),
         }
         rows = missing_benchmark_rows(store, self.today, fake_fetch(calls))
         spans = {(t, s.isoformat(), e.isoformat()) for t, s, e in calls}
-        self.assertIn(("QQQ", "2026-05-23", "2026-11-29"), spans)  # the missing months
+        self.assertIn(("ONEQ", "2026-05-23", "2026-11-29"), spans)  # the missing months
         self.assertIn(("SPY", "2021-11-29", "2025-05-26"), spans)  # back to five years ago
         self.assertNotIn("SPY", {t for t, s, e in calls if s.isoformat() > "2026-01-01"})  # SPY is current
         stored = {(t, r["date"]) for t, rs in store.items() for r in rs}
@@ -44,7 +44,7 @@ class BenchmarkBackfillTests(unittest.TestCase):
 
     def test_nothing_to_do_when_complete(self):
         calls = []
-        store = {t: self.full(t, date(2021, 11, 20), date(2026, 11, 27)) for t in ("SPY", "QQQ")}
+        store = {t: self.full(t, date(2021, 11, 20), date(2026, 11, 27)) for t in ("SPY", "ONEQ")}
         self.assertEqual(missing_benchmark_rows(store, self.today, fake_fetch(calls)), [])
         self.assertEqual(calls, [])
 

@@ -29,9 +29,9 @@ from backend.utils import normalize_ticker
 
 router = APIRouter()
 
-# The S&P 500 and Nasdaq-100 funds, compared with and charted under the
+# The S&P 500 and Nasdaq Composite funds, compared with and charted under the
 # portfolio on Holdings.
-INDEX_TICKERS = {"SPY", "QQQ"}
+INDEX_TICKERS = {"SPY", "ONEQ"}
 
 
 @router.post("/api/prices/import")
@@ -84,7 +84,7 @@ def import_price_history(
         except (requests.RequestException, ValueError, KeyError) as exc:
             print(f"VENU history fallback unavailable: {exc}")
 
-        # The S&P 500 and Nasdaq-100 funds: fill missing history from Nasdaq.
+        # The S&P 500 and Nasdaq Composite funds: fill missing history from Nasdaq.
         try:
             from backend.benchmark_backfill import missing_benchmark_rows
             from backend.price_store import load_price_history_store
@@ -210,7 +210,7 @@ def sample_intraday_prices(
         raise HTTPException(status_code=403, detail="Invalid import secret")
 
     shares_by_mode = build_management_snapshot()["shares_by_mode"]
-    # SPY and QQQ are sampled too, so Today can compare and chart the indexes.
+    # SPY and ONEQ are sampled too, so Today can compare and chart the indexes.
     tickers = sorted(
         {
             ticker

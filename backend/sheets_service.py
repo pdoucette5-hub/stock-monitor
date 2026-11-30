@@ -14,11 +14,12 @@ GOOGLEFINANCE_SYMBOL_OVERRIDES = {
     "DELL": "NYSE:DELL",
     "SPY": "NYSEARCA:SPY",
     "QQQ": "NASDAQ:QQQ",
+    "ONEQ": "NASDAQ:ONEQ",
     "SPCX": "NASDAQ:SPCX",
     "VENU": "NYSEAMERICAN:VENU",
 }
 
-REQUIRED_PRICE_TICKERS = {"SPY", "QQQ"}
+REQUIRED_PRICE_TICKERS = {"SPY", "ONEQ"}
 
 
 def _normalize_ticker(value: Any) -> str:

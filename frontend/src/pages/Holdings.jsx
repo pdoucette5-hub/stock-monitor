@@ -68,7 +68,7 @@ const LIVE_REFRESH_MS = 5 * 60 * 1000
 // The S&P 500 (through SPY), shown under the portfolio gain for the same period.
 const BENCHMARK = 'SPY'
 // Index funds charted at the bottom of the page.
-const INDEXES = [['SPY', 'S&P 500', 'SPY'], ['QQQ', 'Nasdaq-100', 'QQQ']]
+const INDEXES = [['SPY', 'S&P 500', 'SPY'], ['ONEQ', 'Nasdaq Composite', 'ONEQ']]
 const INDEX_TICKERS = INDEXES.map(([symbol]) => symbol)
 const YEAR_SECONDS = 365.25 * 24 * 3600
 // Regular US trading hours, 9:30 to 4:00 New York time on weekdays (with a
@@ -524,7 +524,7 @@ export default function Holdings() {
   </div>
 }
 
-// The S&P 500 and Nasdaq-100 (through SPY and QQQ) over the selected period,
+// The S&P 500 and Nasdaq Composite (through SPY and ONEQ) over the selected period,
 // with each one's change, below the holdings.
 function IndexCharts({ history, range, loading }) {
   const rangeLabel = Object.fromEntries(RANGES)[range] || range

@@ -1,6 +1,6 @@
 """Keep the index funds' daily history complete, from Nasdaq.
 
-SPY (S&P 500) and QQQ (Nasdaq-100) are charted on Holdings for every period
+SPY (S&P 500) and ONEQ (Nasdaq Composite) are charted on Holdings for every period
 up to five years. The sheet adds a close each day once it lists them, but
 history from before that, or days it missed, comes from Nasdaq's historical
 quotes. Each price import fills what is missing; closes already stored are
@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 
-BENCHMARK_TICKERS = ("SPY", "QQQ")
+BENCHMARK_TICKERS = ("SPY", "ONEQ")
 NASDAQ_HISTORY_URL = "https://api.nasdaq.com/api/quote/{symbol}/historical"
 NASDAQ_HEADERS = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
 HISTORY_YEARS = 5
