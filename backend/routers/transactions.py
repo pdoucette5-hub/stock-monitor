@@ -413,6 +413,55 @@ def cash_balances_through(transactions: dict[str, list[dict[str, Any]]], through
     return {account: round(balance, 2) for account, balance in balances.items() if balance > 0.004}
 
 
+def _signed_share_change(entry: dict[str, Any]) -> float:
+    tx_type = str(entry.get("type", "")).strip().lower()
+    try:
+        shares = abs(float(entry.get("shares") or 0.0))
+    except (TypeError, ValueError):
+        return 0.0
+    if tx_type in {"sell", "transfer_out"}:
+        return -shares
+    if tx_type in {"buy", "transfer_in", "adjustment"}:
+        return shares
+    return 0.0
+
+
+def _mark_unrecorded_sales(
+    transactions: dict[str, list[dict[str, Any]]],
+    trades: dict[str, list[dict[str, Any]]],
+    since_date: str,
+) -> None:
+    """Mark sales of shares the ledger never shows coming in.
+
+    Positions rolled over into an account can be sold without any buy on
+    record. Their proceeds are money from outside, so each such sale gets
+    `unrecorded_cash`: the part of its proceeds for shares beyond what the
+    account held (before `since` plus buys since). The Matthew tracker counts
+    the same money in its capital base.
+    """
+    held: dict[tuple[str, str], float] = {}
+    for ticker, entries in transactions.items():
+        if ticker in CASH_TICKERS:
+            continue
+        for entry in entries:
+            if str(entry.get("date") or "")[:10] >= since_date:
+                continue
+            key = (str(entry.get("account") or "").strip() or UNASSIGNED_ACCOUNT, ticker)
+            held[key] = max(held.get(key, 0.0) + _signed_share_change(entry), 0.0)
+    for ticker, entries in trades.items():
+        # Within a day, sales first (the same order the Matthew tracker uses).
+        for trade in sorted(entries, key=lambda row: (row["date"], row["type"] != "sell")):
+            change = _signed_share_change(trade)
+            if not change:
+                continue
+            key = (trade["account"], ticker)
+            have = held.get(key, 0.0)
+            if change < 0 and -change > have + 1e-6 and trade["type"] == "sell":
+                missing = -change - have
+                trade["unrecorded_cash"] = round(abs(trade["cash"]) * missing / -change, 2)
+            held[key] = max(have + change, 0.0)
+
+
 @router.get("/api/transactions/window")
 def get_transactions_window(since: str, modes: str = "all") -> dict[str, Any]:
     """Trades, dividends and cash for the Holdings summary.
@@ -475,6 +524,7 @@ def get_transactions_window(since: str, modes: str = "all") -> dict[str, Any]:
             })
     for entries in trades.values():
         entries.sort(key=lambda row: row["date"])
+    _mark_unrecorded_sales(transactions, trades, since_date)
     return {
         "since": since_date,
         "trades": trades,

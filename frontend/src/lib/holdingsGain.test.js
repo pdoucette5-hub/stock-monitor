@@ -388,3 +388,14 @@ test('shares transferred in are money put in at their value; transferred out, ta
   near(g.invested, 3000, 'invested net of the transfer out')
   near(g.percent, 10, 'SPY +10% on the money still in')
 })
+
+test('proceeds of shares never on record count as money put in on the sale day', () => {
+  const trades = { USD: [
+    { date: '2026-10-02', type: 'sell', shares: 63, price_per_share: 78.27, cash: 4931, unrecorded_cash: 4931, account: 'Rollover' },
+    { date: '2026-10-03', type: 'buy', shares: 10, price_per_share: 400, cash: -4000, account: 'Rollover' },
+  ] }
+  const c = cashActivity(trades, {}, '2026-10-01')
+  near(c.newMoney, 4931, 'the sale brought money in; the buy used it')
+  assert.deepEqual(c.deposits, [{ date: '2026-10-02', amount: 4931 }])
+  near(c.end, 931, 'cash left')
+})

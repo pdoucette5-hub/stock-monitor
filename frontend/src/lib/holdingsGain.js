@@ -386,6 +386,10 @@ export function cashActivity(trades, cashStart, startDate) {
     for (const trade of entries || []) {
       const date = String(trade?.date || '').slice(0, 10)
       const type = String(trade?.type || '').toLowerCase()
+      // Proceeds of shares the ledger never shows coming in (rolled over into
+      // the account): money from outside, like the Matthew tracker counts it.
+      const unrecorded = Number(trade?.unrecorded_cash)
+      if (type === 'sell' && unrecorded > 0 && date && date > startDate) transfers.push({ date, amount: unrecorded })
       if (TRANSFER_TYPES.has(type)) {
         const value = Math.abs(Number(trade?.shares) || 0) * (Number(trade?.price_per_share) || 0)
         if (date && date > startDate && value > 0) transfers.push({ date, amount: type === 'transfer_out' ? -value : value })
