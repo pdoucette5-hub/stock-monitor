@@ -202,7 +202,10 @@ def compensation_same_day_priority(tx: dict[str, Any]) -> int:
 
 @router.get("/api/compensation")
 def get_compensation_tracker(
-    range: str = "1y",
+    # The payout is since inception; the Matthew tab asks for 5y, which reaches
+    # back past the accounts' start. Capital and the S&P side always count from
+    # the first transaction, so a shorter range only shortens the chart window.
+    range: str = "5y",
     benchmark: str = "SPY",
     share_pct: float = 0.33,
 ) -> dict[str, Any]:
@@ -284,8 +287,9 @@ def get_compensation_tracker(
         end_cost_basis = safe_float(end_portfolio.get("cost_basis")) or 0.0
         if start_value <= 0:
             raise ValueError("Starting portfolio value must be positive")
-        if end_cost_basis <= 0:
-            raise ValueError("Current cost basis must be positive")
+        # Cash from sales and dividends not yet reinvested is still in the
+        # account, so it is part of what the account is worth.
+        end_cash = safe_float(end_portfolio.get("cash")) or 0.0
 
         benchmark_lookup = {
             str(row.get("date") or ""): safe_float(row.get("close")) or 0.0
@@ -361,7 +365,10 @@ def get_compensation_tracker(
                 if distribution > 0:
                     distributions += distribution
 
-        actual_terminal_value = end_value + distributions
+        # Holdings plus cash. Dividends are already in there: reinvested ones
+        # in the holdings they bought, the rest in cash. Adding them again
+        # would count reinvested dividends twice.
+        actual_terminal_value = end_value + end_cash
         spy_window_return = (end_close / start_close) - 1.0
         benchmark_value = benchmark_series[-1]["benchmark_value"]
         actual_gain = actual_terminal_value - invested_capital
@@ -383,6 +390,7 @@ def get_compensation_tracker(
             "end_date": end_portfolio_date,
             "portfolio_start_value": start_value,
             "portfolio_end_value": end_value,
+            "end_cash": end_cash,
             "cost_basis": end_cost_basis,
             "invested_capital": invested_capital,
             "portfolio_return": portfolio_return,

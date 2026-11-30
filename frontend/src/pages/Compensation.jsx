@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { fetchCompensation } from '../lib/api'
 
-const RANGES = ['1m', '3m', '6m', '1y', '3y', '5y']
+// The payout is measured since the accounts started; 5y reaches back past that.
+const SINCE_INCEPTION = '5y'
 
 function formatMoney(value) {
   if (value === null || value === undefined || Number.isNaN(Number(value))) return '—'
@@ -42,7 +43,6 @@ function MetricCard({ label, value, detail }) {
 }
 
 export default function Compensation() {
-  const [range, setRange] = useState('1y')
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
@@ -53,7 +53,7 @@ export default function Compensation() {
       setLoading(true)
       setError(null)
       try {
-        const payload = await fetchCompensation(range, 'SPY', 0.33, true)
+        const payload = await fetchCompensation(SINCE_INCEPTION, 'SPY', 0.33, true)
         if (!cancelled) setData(payload)
       } catch (err) {
         if (!cancelled) {
@@ -69,7 +69,7 @@ export default function Compensation() {
     return () => {
       cancelled = true
     }
-  }, [range])
+  }, [])
 
   const positiveExcess = Number(data?.payout_base ?? 0) > 0
   const benchmarkAsOf =
@@ -92,22 +92,8 @@ export default function Compensation() {
             Tracks Matthew&apos;s agreed payout: 33% of the two Roth and two Rollover accounts&apos; growth above S&amp;P 500 growth.
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          {RANGES.map((option) => (
-            <button
-              key={option}
-              type="button"
-              onClick={() => setRange(option)}
-              className={[
-                'rounded-md px-3 py-2 text-sm font-medium',
-                range === option
-                  ? 'bg-slate-900 text-white'
-                  : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50',
-              ].join(' ')}
-            >
-              {option}
-            </button>
-          ))}
+        <div className="text-sm text-slate-500">
+          Since inception{data?.start_date ? ` · ${formatDate(data.start_date)} to ${formatDate(data.end_date)}` : ''}
         </div>
       </header>
 
@@ -160,6 +146,11 @@ export default function Compensation() {
                 <div className="mt-1">
                   Matthew account value {formatMoney(data?.actual_terminal_value ?? data?.portfolio_end_value)} - capital base {formatMoney(data?.invested_capital ?? data?.cost_basis)} = {formatMoney(data?.actual_gain)}
                 </div>
+                {data?.end_cash != null && (
+                  <div className="mt-1 text-xs text-slate-500">
+                    Account value is holdings {formatMoney(data?.portfolio_end_value)} + cash {formatMoney(data?.end_cash)}; dividends are already in one or the other.
+                  </div>
+                )}
               </div>
               <div>
                 <div className="font-medium text-slate-900">S&amp;P 500 Comparison</div>
