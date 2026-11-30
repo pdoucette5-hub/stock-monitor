@@ -8,10 +8,14 @@ from backend import venu_price_fallback as venu
 from backend.price_store import previous_close_corrections
 
 
-def quote_response(last, change, stamp):
+def quote_response(last, change, stamp, closed=None):
     payload = {"data": {"symbol": "VENU", "primaryData": {
         "lastSalePrice": last, "netChange": change, "lastTradeTimestamp": stamp,
     }}}
+    if closed:
+        payload["data"]["secondaryData"] = {
+            "lastSalePrice": closed[0], "netChange": closed[1], "lastTradeTimestamp": closed[2],
+        }
     response = mock.Mock()
     response.json.return_value = payload
     response.raise_for_status.return_value = None
@@ -25,8 +29,8 @@ class FakeDatetime(datetime):
 
 
 class VenuQuoteTests(unittest.TestCase):
-    def fetch(self, last, change, stamp):
-        with mock.patch.object(venu.requests, "get", return_value=quote_response(last, change, stamp)), \
+    def fetch(self, last, change, stamp, closed=None):
+        with mock.patch.object(venu.requests, "get", return_value=quote_response(last, change, stamp, closed)), \
              mock.patch.object(venu, "datetime", FakeDatetime):
             return venu.fetch_venu_latest_trade()
 
@@ -42,6 +46,25 @@ class VenuQuoteTests(unittest.TestCase):
 
     def test_after_hours_trade_is_not_the_day_price(self):
         self.assertIsNone(self.fetch("$1.04", "-0.04", "Nov 30, 2026 4:55 PM ET"))
+
+    def test_after_close_uses_the_official_close_not_the_after_hours_change(self):
+        # Nasdaq at 4:00 PM ET on Nov 30: after-hours $1.27 is -0.005 from today's
+        # close; the official close $1.275 is +0.195 from Friday's $1.08.
+        quote = self.fetch("$1.27", "-0.005", "Nov 30, 2026 4:00 PM ET",
+                           closed=("$1.275", "+0.195", "Closed at Nov 30, 2026 4:00 PM ET"))
+        self.assertAlmostEqual(quote["close"], 1.275)
+        self.assertAlmostEqual(quote["previous_close"], 1.08)
+
+    def test_half_day_close(self):
+        quote = self.fetch("$1.04", "-0.04", "Nov 30, 2026 3:00 PM ET",
+                           closed=("$1.08", "+0.02", "Closed at Nov 30, 2026 1:00 PM ET"))
+        self.assertAlmostEqual(quote["close"], 1.08)
+        self.assertAlmostEqual(quote["previous_close"], 1.06)
+
+    def test_pre_market_gives_nothing(self):
+        self.assertIsNone(self.fetch("$1.196", "+0.116", "Nov 30, 2026 9:00 AM ET",
+                                     closed=("$1.08", "+0.02", "Closed at Nov 27, 2026 1:00 PM ET")))
+        self.assertIsNone(self.fetch("$1.196", "+0.116", "Nov 30, 2026 9:00 AM ET"))
 
     def test_correction_replaces_wrong_stored_close(self):
         store = {"VENU": [{"date": "2026-11-25", "close": 1.06}, {"date": "2026-11-27", "close": 1.04}, {"date": "2026-11-30", "close": 1.265}]}
