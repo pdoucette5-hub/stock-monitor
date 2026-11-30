@@ -250,6 +250,54 @@ def _filter_rows_for_range(rows: list[dict[str, Any]], range_key: str) -> list[d
     return [row for row in rows if _parse_date(row["date"]) >= cutoff]
 
 
+def previous_close_corrections(
+    quotes: list[dict[str, Any]],
+    store: dict[str, list[dict[str, Any]]] | None = None,
+    tolerance: float = 0.001,
+) -> list[dict[str, Any]]:
+    """Rows that fix stored closes from live quotes' official previous close.
+
+    Each quote is {ticker, date (its session, YYYY-MM-DD), previous_close}.
+    The stored close for the session before it is replaced when it differs by
+    more than `tolerance` (0.1%), e.g. a close saved from an after-hours trade
+    or from a mid-day push when the overnight push failed. Only the day right
+    before the quote's session is touched: when a weekday lies between them
+    (a holiday, or a day with no stored price) it is left alone.
+    """
+    store = store if store is not None else load_price_history_store()
+    corrections: list[dict[str, Any]] = []
+    for quote in quotes:
+        ticker = normalize_ticker(quote.get("ticker", ""))
+        previous = _safe_float(quote.get("previous_close"))
+        session = str(quote.get("date") or "")[:10]
+        if not ticker or previous <= 0 or not session:
+            continue
+        earlier = [row for row in store.get(ticker, []) if str(row.get("date") or "") < session]
+        if not earlier:
+            continue
+        last = earlier[-1]
+        last_date = _parse_date(last["date"])
+        between = last_date + timedelta(days=1)
+        weekday_between = False
+        while between < _parse_date(session):
+            if between.weekday() < 5:
+                weekday_between = True
+                break
+            between += timedelta(days=1)
+        if weekday_between:
+            continue
+        stored = _safe_float(last.get("close"))
+        if stored > 0 and abs(stored - previous) / previous <= tolerance:
+            continue
+        corrections.append({
+            "ticker": ticker,
+            "date": last_date.isoformat(),
+            "close": previous,
+            "source": "quote-previous-close",
+        })
+    return corrections
+
+
 def get_price_points_for_ticker(
     ticker: str,
     range_key: str = "3y",

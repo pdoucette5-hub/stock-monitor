@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from typing import Any
 
 import requests
@@ -16,6 +17,7 @@ from backend.logic import safe_float
 from backend.management_service import build_management_snapshot
 from backend.price_store import (
     get_price_comparison_response,
+    previous_close_corrections,
     get_price_history_response,
     get_price_history_status,
     upsert_price_rows,
@@ -71,7 +73,13 @@ def import_price_history(
             )
             quote = fetch_venu_latest_trade()
             if quote and quote["date"] not in sheet_dates:
-                import_rows.append(quote)
+                import_rows.append({key: value for key, value in quote.items() if key != "previous_close"})
+            # Correct the last stored close from the quote's official previous close.
+            if quote:
+                import_rows.extend(
+                    row for row in previous_close_corrections([quote])
+                    if row["date"] not in sheet_dates
+                )
         except (requests.RequestException, ValueError, KeyError) as exc:
             print(f"VENU history fallback unavailable: {exc}")
 
@@ -158,6 +166,23 @@ def get_price_comparison(
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
+def _previous_close_corrections(samples: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Corrections from quotes taken during today's regular session."""
+    market_tz = ZoneInfo("America/New_York")
+    today = datetime.now(market_tz).date()
+    quotes = []
+    for sample in samples:
+        try:
+            traded = datetime.fromtimestamp(int(sample["timestamp"]), tz=market_tz)
+        except (KeyError, TypeError, ValueError, OSError):
+            continue
+        # Before the open a quote still describes the last session.
+        if traded.date() != today or (traded.hour, traded.minute) < (9, 30):
+            continue
+        quotes.append({"ticker": sample["ticker"], "date": today.isoformat(), "previous_close": sample.get("previous_close")})
+    return previous_close_corrections(quotes)
+
+
 @router.post("/api/prices/intraday/sample")
 def sample_intraday_prices(
     x_import_secret: str | None = Header(default=None),
@@ -188,7 +213,7 @@ def sample_intraday_prices(
             if not quote:
                 raise ValueError("Nasdaq did not return a VENU trade")
             timestamp = int(datetime.fromisoformat(str(quote["fetched_at"])).timestamp())
-            return {"ticker": ticker, "timestamp": timestamp, "close": float(quote["close"])}
+            return {"ticker": ticker, "timestamp": timestamp, "close": float(quote["close"]), "previous_close": quote.get("previous_close")}
         if not INTRADAY_FINNHUB_API_KEY:
             raise ValueError("INTRADAY_FINNHUB_API_KEY is not configured")
         response = requests.get(
@@ -202,6 +227,8 @@ def sample_intraday_prices(
             "ticker": ticker,
             "timestamp": int(quote.get("t") or time.time()),
             "close": safe_float(quote.get("c")) or 0.0,
+            # Finnhub's official close for the session before this quote's.
+            "previous_close": safe_float(quote.get("pc")),
         }
 
     with ThreadPoolExecutor(max_workers=min(8, max(1, len(tickers)))) as executor:
@@ -216,6 +243,12 @@ def sample_intraday_prices(
                 errors[ticker] = str(exc)
 
     result = add_intraday_samples(samples)
+    # Fix any stored previous close that differs from the official one the
+    # quotes report (all tickers), so Today's change starts from the real close.
+    corrections = _previous_close_corrections(samples)
+    if corrections:
+        upsert_price_rows(corrections)
+    result["corrected_closes"] = [f"{row['ticker']} {row['date']}" for row in corrections]
     # Holdings prices use the newest sample, so drop the cached view.
     invalidate_response_cache()
     return {"status": "ok", **result, "requested": len(tickers), "errors": errors}

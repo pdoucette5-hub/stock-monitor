@@ -63,16 +63,36 @@ def fetch_venu_latest_trade() -> dict[str, Any] | None:
     quote = data.get("primaryData") or {}
     try:
         traded_at = datetime.strptime(quote["lastTradeTimestamp"], "%b %d, %Y %I:%M %p ET")
-        price = float(str(quote["lastSalePrice"]).replace("$", "").replace(",", ""))
+        price = _money(quote["lastSalePrice"])
     except (KeyError, TypeError, ValueError):
         return None
     market_today = datetime.now(ZoneInfo("America/New_York")).date()
     if traded_at.date() != market_today or price <= 0:
         return None
-    return {
+    # Trades after the 4 PM ET close are extended hours, not the day's price.
+    # (Half days close at 1 PM; the next session's previous close fixes those.)
+    if (traded_at.hour, traded_at.minute) > REGULAR_CLOSE_ET:
+        return None
+    result = {
         "ticker": "VENU",
         "date": market_today.isoformat(),
         "close": price,
         "source": "nasdaq-last-trade",
         "fetched_at": traded_at.replace(tzinfo=ZoneInfo("America/New_York")).isoformat(),
     }
+    # Today's change is measured from the previous session's official close,
+    # so the quote also gives that close (e.g. $1.265 - $0.185 = $1.08).
+    try:
+        previous = round(price - _money(quote["netChange"]), 4)
+    except (KeyError, TypeError, ValueError):
+        previous = None
+    if previous and previous > 0:
+        result["previous_close"] = previous
+    return result
+
+
+REGULAR_CLOSE_ET = (16, 0)
+
+
+def _money(value: Any) -> float:
+    return float(str(value).replace("$", "").replace(",", "").replace("+", ""))
