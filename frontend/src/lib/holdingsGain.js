@@ -389,6 +389,8 @@ export function cashActivity(trades, cashStart, startDate) {
   let dividends = 0
   let newMoney = 0
   const income = []
+  // Each day's new money, for the deposit-matched S&P 500 comparison.
+  const deposits = []
   // Total cash after each day's events, for the summary chart.
   const cashByDate = []
   for (const event of events) {
@@ -397,14 +399,18 @@ export function cashActivity(trades, cashStart, startDate) {
       income.push({ date: event.date, cash: event.cash })
     }
     const balance = (Number(balances[event.account]) || 0) + event.cash
-    if (balance < 0) newMoney -= balance
+    if (balance < 0) {
+      newMoney -= balance
+      if (deposits.at(-1)?.date === event.date) deposits.at(-1).amount -= balance
+      else deposits.push({ date: event.date, amount: -balance })
+    }
     balances[event.account] = Math.max(balance, 0)
     const total = Object.values(balances).reduce((sum, value) => sum + (Number(value) || 0), 0)
     if (cashByDate.at(-1)?.date === event.date) cashByDate.at(-1).total = total
     else cashByDate.push({ date: event.date, total })
   }
   const end = Object.values(balances).reduce((sum, value) => sum + (Number(value) || 0), 0)
-  return { start, end, dividends, newMoney, income, cashByDate }
+  return { start, end, dividends, newMoney, deposits, income, cashByDate }
 }
 
 // Whole-portfolio gain for the period: price moves on the shares held each
@@ -425,6 +431,7 @@ export function combinedPeriodGain(stocks, cash) {
     cashStart: cash?.start || 0,
     cashEnd: cash?.end || 0,
     newMoney: cash?.newMoney || 0,
+    deposits: cash?.deposits || [],
     series: gainSeries(stocks.series, cash),
   }
 }
@@ -486,4 +493,39 @@ export function periodGainFromSeries(series) {
     : Math.max(capital(last) - capital(first), 0)
   const invested = seriesValue(first) + newMoney
   return { change, percent: invested > 0 ? (change / invested) * 100 : null, startDate: first.date }
+}
+
+// What the same money would have made in a benchmark (the S&P 500 through
+// SPY, price only): the portfolio's value at the start buys the benchmark on
+// the first day, and each deposit of new money buys it on the day it came in.
+// Gain and percent use the same base as the portfolio (start value plus new
+// money), so the two percentages compare directly.
+export function depositMatchedGain(points, { startDate, startAmount = 0, deposits = [] } = {}) {
+  const closes = (points || [])
+    .map((point) => ({ date: String(point?.date || '').slice(0, 10), close: Number(point?.close) }))
+    .filter((point) => point.date && point.close > 0)
+  if (closes.length < 2 || !startDate) return null
+  // The close on the day, or the last one before it (a weekend or holiday);
+  // before the first close, the first close.
+  const closeOn = (date) => {
+    let found = null
+    for (const point of closes) {
+      if (point.date > date) break
+      found = point
+    }
+    return (found || closes[0]).close
+  }
+  let shares = 0
+  let invested = 0
+  const buy = (date, amount) => {
+    if (!(amount > 0)) return
+    shares += amount / closeOn(date)
+    invested += amount
+  }
+  buy(startDate, Number(startAmount) || 0)
+  for (const deposit of deposits || []) buy(String(deposit.date).slice(0, 10), Number(deposit.amount))
+  if (!(invested > 0)) return null
+  const end = shares * closes.at(-1).close
+  const change = end - invested
+  return { change, percent: (change / invested) * 100, invested, end }
 }

@@ -9,7 +9,7 @@ import {
   saveStockScenario, syncSheetTickers, refreshIntradayPrices,
 } from '../lib/api'
 import { apiToForm, formToApi } from '../lib/scenarioForm'
-import { cashActivity, combinedPeriodGain, gain, gainForRow, historyStartDate, latestSessionDate, PERFORMANCE_MODES_FOR_FILTER, periodGainFromHoldings, localDate, summarizeHoldings, withPreviousClose } from '../lib/holdingsGain'
+import { cashActivity, combinedPeriodGain, depositMatchedGain, gainForRow, historyStartDate, latestSessionDate, PERFORMANCE_MODES_FOR_FILTER, periodGainFromHoldings, localDate, summarizeHoldings, withPreviousClose } from '../lib/holdingsGain'
 import { useAuth } from '../auth/AuthContext'
 import { formatMoney } from '../lib/format'
 import { withEarnings } from '../lib/earningsOverlay'
@@ -572,22 +572,11 @@ function HoldingsSummary({ rows, history, benchmarkPoints, loadingBenchmark, ran
     const [day, stamp] = point.key.split('T')
     return { date: day, timestamp: stamp ? Number(stamp) : null, close: point.value, label: range === '1d' && !stamp ? 'Prev close' : undefined }
   })), [result, range, state.loadedAt, sessionDay])
-  // The S&P 500 over the same days as the portfolio: from its first day with
-  // any value, so a portfolio younger than the range is not compared with
-  // years of S&P it was not around for.
-  const portfolioStart = useMemo(() => {
-    const first = (result?.series || []).find((point) => point.key !== '~' && Number(point.value) > 0)
-    return first ? first.key.slice(0, 10) : null
-  }, [result])
-  const benchmarkGain = useMemo(() => {
-    const points = benchmarkPoints || []
-    if (!portfolioStart) return null
-    const from = points.filter((point) => String(point?.date || '').slice(0, 10) >= portfolioStart)
-    // The portfolio's first day may be a non-trading day: start from the close before it.
-    const before = points.filter((point) => String(point?.date || '').slice(0, 10) < portfolioStart).at(-1)
-    return gain(before && String(from[0]?.date || '').slice(0, 10) !== portfolioStart ? [before, ...from] : from)
-  }, [benchmarkPoints, portfolioStart])
-  const benchmarkSince = portfolioStart && benchmarkPoints?.length && portfolioStart > String(benchmarkPoints[0]?.date || '').slice(0, 10) ? portfolioStart : null
+  // The S&P 500 with the same money: the portfolio's start value and each
+  // deposit buy SPY on the same days (see depositMatchedGain).
+  const benchmarkGain = useMemo(() => result?.startDate
+    ? depositMatchedGain(benchmarkPoints, { startDate: result.startDate, startAmount: (result.startValue || 0) + (result.cashStart || 0), deposits: result.deposits })
+    : null, [benchmarkPoints, result])
   const cash = result?.cashEnd ?? null
   const totalValue = stockValue + (cash || 0)
   // Forecast lines for the total: each holding's value compounds at its own
@@ -623,7 +612,7 @@ function HoldingsSummary({ rows, history, benchmarkPoints, loadingBenchmark, ran
     <div className="grid gap-x-6 gap-y-4 md:grid-cols-[230px_minmax(0,1fr)]">
     <div className="flex flex-col justify-center gap-5">
       <div><div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Total value</div><div className="text-2xl font-black text-slate-950">{formatMoney(totalValue)}</div>{cash != null && <div className="text-[11px] text-slate-500">incl. {formatMoney(cash)} cash</div>}</div>
-      <div><div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Gain / loss · {rangeLabel}</div><div className={`text-2xl font-black ${tone}`}>{!modes ? '—' : loading ? '…' : change == null ? '—' : `${change >= 0 ? '+' : ''}${formatMoney(change)}`}<span className="ml-2 whitespace-nowrap text-base font-bold">{modes && !loading && result ? percent(result.percent, 2) : ''}</span></div><div className="mt-1 text-xs text-slate-500" title={`S&P 500 price change over the same days as the portfolio${benchmarkSince ? `, from ${new Date(`${benchmarkSince}T12:00:00`).toLocaleDateString()} when it starts` : ''}, through SPY (dividends not included)`}>S&amp;P 500{benchmarkSince ? ` since ${new Date(`${benchmarkSince}T12:00:00`).toLocaleDateString(undefined, { month: 'short', year: 'numeric' })}` : ''} <span className={`font-bold ${benchmarkGain ? benchmarkGain.percent >= 0 ? 'text-emerald-600' : 'text-red-600' : ''}`}>{benchmarkGain ? percent(benchmarkGain.percent, 2) : loadingBenchmark || loading ? '…' : '—'}</span>{benchmarkGain && modes && !loading && result && Number.isFinite(result.percent) && <span title="Your gain minus the S&P 500's, in percentage points"> · you {result.percent - benchmarkGain.percent >= 0 ? '+' : '−'}{Math.abs(result.percent - benchmarkGain.percent).toFixed(2)} pts</span>}</div></div>
+      <div><div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Gain / loss · {rangeLabel}</div><div className={`text-2xl font-black ${tone}`}>{!modes ? '—' : loading ? '…' : change == null ? '—' : `${change >= 0 ? '+' : ''}${formatMoney(change)}`}<span className="ml-2 whitespace-nowrap text-base font-bold">{modes && !loading && result ? percent(result.percent, 2) : ''}</span></div><div className="mt-1 text-xs text-slate-500" title="What the same money would have made in the S&P 500 (SPY, price only): your value at the start of the period and each deposit buy SPY on the same day">S&amp;P 500, same deposits <span className={`font-bold ${benchmarkGain ? benchmarkGain.percent >= 0 ? 'text-emerald-600' : 'text-red-600' : ''}`}>{benchmarkGain ? percent(benchmarkGain.percent, 2) : loadingBenchmark || loading ? '…' : '—'}</span>{benchmarkGain && modes && !loading && result && Number.isFinite(result.percent) && <span title="Your gain minus the S&P 500's, in percentage points"> · you {result.percent - benchmarkGain.percent >= 0 ? '+' : '−'}{Math.abs(result.percent - benchmarkGain.percent).toFixed(2)} pts</span>}</div></div>
       <div className="text-xs text-slate-500"><div>{filterLabel} · {rows.length} positions</div>{liveUpdatedAt && <div>Live · updated {liveUpdatedAt.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</div>}{note && <div>{note}</div>}</div>
     </div>
     <div className="min-w-0">{loading ? <div className="flex h-64 items-center justify-center text-sm text-slate-500">Loading…</div> : <Chart points={chartPoints} positive={(change ?? 0) >= 0} compact fill heightClass="h-64" label="Portfolio value over the period" empty="No price history for this period." projections={projections} projectUntil={projectUntil} logScale={forecastPrefs.log} />}</div>

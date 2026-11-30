@@ -1,7 +1,7 @@
 // Run with:  node --test frontend/src/lib/holdingsGain.test.js
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { gainForRow, summarizeHoldings, periodGainFromHoldings as pgh, withPreviousClose as wpc, cashActivity, combinedPeriodGain, periodGainFromSeries } from './holdingsGain.js'
+import { gainForRow, summarizeHoldings, periodGainFromHoldings as pgh, withPreviousClose as wpc, cashActivity, combinedPeriodGain, periodGainFromSeries, depositMatchedGain } from './holdingsGain.js'
 
 const pts = (...closes) => closes.map((close, i) => ({ date: `2026-10-0${i + 1}`, close }))
 
@@ -342,4 +342,30 @@ test('Today on a weekend shows the last trading day against the day before it', 
   assert.deepEqual(merged.AAA.map((point) => point.close), [100, 101, 103])
   const result = pgh([{ ticker: 'AAA', shares: 10, price: 103 }], merged, {})
   assert.equal(result.change, 30)
+})
+
+test('S&P comparison buys the benchmark with the same money on the same days', () => {
+  // SPY 100 → 200 → 400 over three trading days (10-03 is a weekend day here).
+  const spy = [{ date: '2026-10-01', close: 100 }, { date: '2026-10-02', close: 200 }, { date: '2026-10-05', close: 400 }]
+  // 1000 at the start buys 10 shares; 2000 deposited on the 2nd buys 10;
+  // 400 on the 3rd uses the 2nd's close (200) and buys 2. 22 shares × 400.
+  const g = depositMatchedGain(spy, { startDate: '2026-10-01', startAmount: 1000, deposits: [{ date: '2026-10-02', amount: 2000 }, { date: '2026-10-03', amount: 400 }] })
+  near(g.invested, 3400, 'invested')
+  near(g.end, 8800, 'end value')
+  near(g.percent, (8800 - 3400) / 3400 * 100, 'percent on the same base as the portfolio')
+  // A portfolio that starts empty and is all deposits.
+  const late = depositMatchedGain(spy, { startDate: '2026-10-01', startAmount: 0, deposits: [{ date: '2026-10-02', amount: 2000 }] })
+  near(late.percent, 100, 'only counts from the deposit')
+  assert.equal(depositMatchedGain(spy, { startDate: '2026-10-01', startAmount: 0 }), null)
+})
+
+test('cash activity lists each day of new money', () => {
+  const trades = { A: [
+    { date: '2026-10-02', type: 'buy', cash: -500, account: 'X' },
+    { date: '2026-10-02', type: 'buy', cash: -100, account: 'X' },
+    { date: '2026-10-04', type: 'buy', cash: -50, account: 'X' },
+  ] }
+  const c = cashActivity(trades, { X: 200 }, '2026-10-01')
+  assert.deepEqual(c.deposits, [{ date: '2026-10-02', amount: 400 }, { date: '2026-10-04', amount: 50 }])
+  near(c.newMoney, 450, 'total matches')
 })
