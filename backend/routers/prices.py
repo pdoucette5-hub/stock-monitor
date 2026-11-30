@@ -29,8 +29,9 @@ from backend.utils import normalize_ticker
 
 router = APIRouter()
 
-# Compared with the portfolio on the Holdings summary.
-BENCHMARK_TICKER = "SPY"
+# The S&P 500 and Nasdaq-100 funds, compared with and charted under the
+# portfolio on Holdings.
+INDEX_TICKERS = {"SPY", "QQQ"}
 
 
 @router.post("/api/prices/import")
@@ -82,6 +83,22 @@ def import_price_history(
                 )
         except (requests.RequestException, ValueError, KeyError) as exc:
             print(f"VENU history fallback unavailable: {exc}")
+
+        # The S&P 500 and Nasdaq-100 funds: fill missing history from Nasdaq.
+        try:
+            from backend.benchmark_backfill import missing_benchmark_rows
+            from backend.price_store import load_price_history_store
+
+            pushed = {
+                (str(row.get("ticker", "")).upper(), str(row.get("date")))
+                for row in import_rows
+            }
+            import_rows.extend(
+                row for row in missing_benchmark_rows(load_price_history_store())
+                if (row["ticker"], row["date"]) not in pushed
+            )
+        except (requests.RequestException, ValueError, KeyError) as exc:
+            print(f"Benchmark history backfill unavailable: {exc}")
 
         result = upsert_price_rows(
             import_rows,
@@ -193,14 +210,14 @@ def sample_intraday_prices(
         raise HTTPException(status_code=403, detail="Invalid import secret")
 
     shares_by_mode = build_management_snapshot()["shares_by_mode"]
-    # SPY is sampled too, so Today can compare the portfolio with the S&P 500.
+    # SPY and QQQ are sampled too, so Today can compare and chart the indexes.
     tickers = sorted(
         {
             ticker
             for ticker, shares in shares_by_mode.items()
             if float(shares.get("managed", 0.0)) + float(shares.get("track", 0.0)) > 0
         }
-        | {BENCHMARK_TICKER}
+        | INDEX_TICKERS
     )
     samples: list[dict[str, Any]] = []
     errors: dict[str, str] = {}
