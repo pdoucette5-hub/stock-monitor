@@ -125,6 +125,7 @@ PUBLIC_API_PATHS = {
     "/api/prices/import",
     "/api/prices/intraday/sample",
     "/api/forecasts/quarterly-snapshot",
+    "/api/fundamentals/online-projections/refresh",
     "/api/accounts/merge",
     # The scheduled news task: checked against the price-import secret.
     "/api/news/context",

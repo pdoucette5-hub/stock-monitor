@@ -204,6 +204,8 @@ function buildOnlineProjection(reported) {
       reported.projections_as_of,
     revenueGrowth: getProjectionMetric(projection, 'revenue_growth'),
     earningsGrowth: getProjectionMetric(projection, 'earnings_growth'),
+    periods: Array.isArray(projection.periods) ? projection.periods : [],
+    oneOffQuarters: Array.isArray(projection.one_off_quarters) ? projection.one_off_quarters : [],
   }
 }
 
@@ -851,6 +853,7 @@ export default function StockDetail({ embeddedTicker = '', embeddedSection = '' 
   const actualsPreference =
     form.actualsSourcePreference === 'reported' ? 'reported' : 'manual'
   const onlineProjection = buildOnlineProjection(selectedReported)
+  const onlineProjectionError = selectedReported?.online_projection_error
   const reportedAvailable = Boolean(
     selectedReported &&
       (
@@ -1234,6 +1237,7 @@ export default function StockDetail({ embeddedTicker = '', embeddedSection = '' 
                   headerClass={headerClass}
                   values={form[key]}
                   onlineProjection={onlineProjection}
+                  onlineProjectionError={onlineProjectionError}
                   onChange={(field, value) => updateScenario(key, field, value)}
                 />
               ))}
@@ -1472,7 +1476,7 @@ function SummaryCard({ label, value }) {
   )
 }
 
-function ScenarioBlock({ scenarioKey, title, headerClass, values, onlineProjection, onChange }) {
+function ScenarioBlock({ scenarioKey, title, headerClass, values, onlineProjection, onlineProjectionError, onChange }) {
   const projectionSource = onlineProjection?.source ?? 'not pulled'
   const projectionAsOf = onlineProjection?.asOf
   const hasProjection = Boolean(onlineProjection)
@@ -1571,16 +1575,20 @@ function ScenarioBlock({ scenarioKey, title, headerClass, values, onlineProjecti
           <ProjectionRows
             title="Revenue Growth"
             values={onlineProjection?.revenueGrowth}
+            empty={hasProjection ? 'No revenue estimates in the source' : null}
           />
           <ProjectionRows
             title="Earnings Growth"
             values={onlineProjection?.earningsGrowth}
+            periods={onlineProjection?.periods}
           />
 
-          <div className="mt-4 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-500">
-            {hasProjection
-              ? `As of ${formatDate(projectionAsOf)}`
-              : 'No online projection has been saved for this ticker yet.'}
+          <div className="mt-4 space-y-1 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-500">
+            {hasProjection ? <>
+              <div>Analyst consensus EPS, as of {formatDate(projectionAsOf)}.</div>
+              {onlineProjection.periods?.map((period, idx) => period && <div key={idx}>Y{idx + 1}: {period}</div>)}
+              {onlineProjection.oneOffQuarters?.length > 0 && <div>One-off quarters counted at consensus: {onlineProjection.oneOffQuarters.join('; ')}</div>}
+            </> : onlineProjectionError ? `No online projection: ${onlineProjectionError}` : 'No online projection has been saved for this ticker yet.'}
           </div>
         </div>
       </div>
@@ -1588,15 +1596,15 @@ function ScenarioBlock({ scenarioKey, title, headerClass, values, onlineProjecti
   )
 }
 
-function ProjectionRows({ title, values = [] }) {
+function ProjectionRows({ title, values = [], periods = [], empty = null }) {
   return (
     <div className="mt-5">
       <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
         {title}
       </p>
-      <div className="mt-2 grid grid-cols-3 gap-2">
+      {empty && values.every((value) => value == null) ? <p className="mt-2 text-xs text-slate-500">{empty}</p> : <div className="mt-2 grid grid-cols-3 gap-2">
         {[0, 1, 2].map((idx) => (
-          <div key={idx} className="rounded-md bg-slate-50 px-3 py-2">
+          <div key={idx} title={periods[idx] || undefined} className="rounded-md bg-slate-50 px-3 py-2">
             <div className="text-[11px] font-medium text-slate-500">
               Y{idx + 1}
             </div>
@@ -1605,7 +1613,7 @@ function ProjectionRows({ title, values = [] }) {
             </div>
           </div>
         ))}
-      </div>
+      </div>}
     </div>
   )
 }

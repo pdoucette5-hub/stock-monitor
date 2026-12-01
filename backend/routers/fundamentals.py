@@ -12,6 +12,7 @@ from backend.forecast_service import build_forecast_scorecard, forecast_history,
 from backend.fundamentals_service import (
     get_ttm_eps_history,
     refresh_earnings_calendar,
+    refresh_online_projections,
     refresh_reported_fundamentals,
 )
 from backend.portfolio_service import normalize_portfolio
@@ -125,6 +126,25 @@ def refresh_reported_fundamentals_endpoint(
         )
 
     payload = refresh_reported_fundamentals(tickers)
+    invalidate_response_cache()
+    return payload
+
+
+def _portfolio_tickers() -> list[str]:
+    portfolio = normalize_portfolio(get_effective_tickers_config().get("portfolio", []))
+    return sorted({row["ticker"] for row in portfolio if row.get("ticker")})
+
+
+@router.post("/api/fundamentals/online-projections/refresh")
+def refresh_online_projections_endpoint(x_import_secret: str | None = Header(default=None)) -> dict[str, Any]:
+    """Cloud Scheduler (weekly): re-pull analyst consensus for every ticker in
+    the portfolio, leaving SEC actuals alone. ("Refresh online data" in the
+    app still refreshes both for the tickers it is asked about.)"""
+    if not PRICE_IMPORT_SECRET:
+        raise HTTPException(status_code=500, detail="PRICE_IMPORT_SECRET is not configured")
+    if x_import_secret != PRICE_IMPORT_SECRET:
+        raise HTTPException(status_code=403, detail="Invalid import secret")
+    payload = refresh_online_projections(_portfolio_tickers())
     invalidate_response_cache()
     return payload
 

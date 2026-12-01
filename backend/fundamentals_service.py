@@ -30,7 +30,6 @@ SEC_TICKER_MAP_URL = "https://www.sec.gov/files/company_tickers.json"
 SEC_COMPANY_FACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"
 NASDAQ_EARNINGS_URL = "https://api.nasdaq.com/api/calendar/earnings"
 NASDAQ_ANALYST_EARNINGS_URL = "https://api.nasdaq.com/api/analyst/{ticker}/earnings-forecast"
-STOCK_ANALYSIS_FORECAST_URL = "https://stockanalysis.com/stocks/{ticker}/forecast/"
 SEC_HEADERS = {
     "User-Agent": "stock-monitor/1.0 pdoucette5@gmail.com",
     "Accept-Encoding": "gzip, deflate",
@@ -109,39 +108,6 @@ def _parse_compact_number(value: Any) -> float | None:
     return parsed * multiplier if parsed is not None else None
 
 
-def _first_regex_float(text: str, pattern: str) -> float | None:
-    match = re.search(pattern, text)
-    if not match:
-        return None
-    return _parse_compact_number(match.group(1))
-
-
-def _stockanalysis_metric(page: str, key: str) -> dict[str, float | None]:
-    pattern = (
-        rf"{re.escape(key)}:\{{"
-        r"last:([^,}]+),"
-        r"this:([^,}]+),"
-        r"growth:([^,}]+)"
-    )
-    match = re.search(pattern, page)
-    if not match:
-        return {"last": None, "this": None, "growth": None}
-    return {
-        "last": _parse_compact_number(match.group(1)),
-        "this": _parse_compact_number(match.group(2)),
-        "growth": _parse_compact_number(match.group(3)),
-    }
-
-
-def _timestamp_ms_to_iso(value: float | None) -> str | None:
-    if value is None:
-        return None
-    try:
-        return datetime.fromtimestamp(value / 1000, timezone.utc).isoformat()
-    except (OverflowError, OSError, ValueError):
-        return None
-
-
 def _nasdaq_yearly_eps_rows(ticker: str) -> list[dict[str, Any]]:
     response = requests.get(
         NASDAQ_ANALYST_EARNINGS_URL.format(ticker=ticker),
@@ -156,69 +122,120 @@ def _nasdaq_yearly_eps_rows(ticker: str) -> list[dict[str, Any]]:
     return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
 
+NASDAQ_QUARTERLY_EPS_URL = "https://api.nasdaq.com/api/quote/{ticker}/eps"
+
+
+def _nasdaq_quarterly_eps(ticker: str) -> list[dict[str, Any]]:
+    """The last four reported quarters (actual EPS) and the next four (consensus)."""
+    response = requests.get(
+        NASDAQ_QUARTERLY_EPS_URL.format(ticker=ticker),
+        params={"assetclass": "stocks"},
+        headers=NASDAQ_HEADERS,
+        timeout=20,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    data = payload.get("data") if isinstance(payload, dict) else None
+    rows = data.get("earningsPerShare") if isinstance(data, dict) else None
+    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+
+def _growth_pct(later: float | None, earlier: float | None) -> float | None:
+    """Growth from a positive base. From a loss, or from a base near zero
+    (more than 10x growth), the percentage means nothing, so it is left out."""
+    if later is None or earlier is None or earlier <= 0 or later / earlier > 10:
+        return None
+    return (later / earlier - 1.0) * 100.0
+
+
+# A reported quarter this far from its consensus is treated as a one-off
+# (e.g. an investment gain): the starting point uses the consensus instead.
+ONE_OFF_SURPRISE = 0.5
+
+
+def online_projection_from_nasdaq(quarters: list[dict[str, Any]], years: list[dict[str, Any]]) -> dict[str, Any]:
+    """Analyst consensus EPS growth, on the same adjusted basis throughout.
+
+    Y1: the next four quarters' consensus against the last four reported
+    quarters, the analysts' version of the forecast's year 1 (which grows from
+    the latest quarter). Y2: the step between the next two fiscal years that
+    are wholly forecast (the current year already includes reported quarters).
+    Nasdaq has no revenue estimates.
+    """
+    previous = [row for row in quarters if row.get("type") == "PreviousQuarter"][-4:]
+    upcoming = [_parse_compact_number(row.get("consensus")) for row in quarters if row.get("type") == "UpcomingQuarter"][:4]
+    base: list[float | None] = []
+    one_offs: list[str] = []
+    for row in previous:
+        actual = _parse_compact_number(row.get("earnings"))
+        expected = _parse_compact_number(row.get("consensus"))
+        if actual is not None and expected and expected > 0 and abs(actual / expected - 1.0) > ONE_OFF_SURPRISE:
+            one_offs.append(f"{row.get('period')}: reported {actual:g} vs consensus {expected:g}")
+            actual = expected
+        base.append(actual)
+    trailing = sum(base) if len(base) == 4 and None not in base else None
+    forward = sum(upcoming) if len(upcoming) == 4 and None not in upcoming else None
+    annual = [(str(row.get("fiscalEnd") or ""), _parse_compact_number(row.get("consensusEPSForecast"))) for row in years[:3]]
+    step = annual[1:3] if len(annual) == 3 else []
+    counts = [_parse_compact_number(row.get("noOfEstimates")) for row in years[:3]]
+    return {
+        "earnings_growth": [_growth_pct(forward, trailing), _growth_pct(step[1][1], step[0][1]) if step else None, None],
+        "revenue_growth": [None, None, None],
+        "periods": [
+            "Next 4 quarters vs last 4" if forward is not None and trailing is not None else None,
+            f"FY {step[1][0]} vs FY {step[0][0]}" if step else None,
+            None,
+        ],
+        "trailing_eps": None if trailing is None else round(trailing, 4),
+        "forward_eps": None if forward is None else round(forward, 4),
+        "one_off_quarters": one_offs,
+        "annual_eps_estimates": [{"fiscal_end": end, "eps": eps, "estimates": count} for (end, eps), count in zip(annual, counts)],
+    }
+
+
 def fetch_online_projection(ticker: str) -> dict[str, Any]:
     normalized = normalize_ticker(ticker)
     if not normalized:
         raise ValueError("Ticker is required")
-
-    stockanalysis_url = STOCK_ANALYSIS_FORECAST_URL.format(ticker=normalized.lower())
-    response = requests.get(
-        stockanalysis_url,
-        headers={"User-Agent": "Mozilla/5.0", "Accept": "text/html"},
-        timeout=20,
-    )
-    response.raise_for_status()
-    page = response.text
-
-    revenue_this = _stockanalysis_metric(page, "revenueThis")
-    revenue_next = _stockanalysis_metric(page, "revenueNext")
-    eps_this = _stockanalysis_metric(page, "epsThis")
-    eps_next = _stockanalysis_metric(page, "epsNext")
-    analyst_count = _first_regex_float(page, r"analysts:\[null,null,null,null,null,([^,\]]+)")
-    last_updated = _timestamp_ms_to_iso(_first_regex_float(page, r"lastUpdated:(\d+)"))
-    estimates_source = "stockanalysis"
-    source_match = re.search(r"estimatesSource:\"([^\"]+)\"", page)
-    if source_match:
-        estimates_source = f"stockanalysis-{source_match.group(1)}"
-
-    earnings_growth = [eps_this.get("growth"), eps_next.get("growth"), None]
-    eps_estimates = [eps_this.get("this"), eps_next.get("this"), None]
-    eps_estimate_counts = [analyst_count, None, None]
-
-    try:
-        nasdaq_rows = _nasdaq_yearly_eps_rows(normalized)
-    except Exception:
-        nasdaq_rows = []
-    previous_eps = eps_this.get("last")
-    for idx, row in enumerate(nasdaq_rows[:3]):
-        consensus_eps = _parse_compact_number(row.get("consensusEPSForecast"))
-        if consensus_eps is None:
-            continue
-        if idx < len(eps_estimates):
-            eps_estimates[idx] = eps_estimates[idx] if eps_estimates[idx] is not None else consensus_eps
-            eps_estimate_counts[idx] = _parse_compact_number(row.get("noOfEstimates"))
-        if idx < len(earnings_growth) and earnings_growth[idx] is None and previous_eps:
-            earnings_growth[idx] = ((consensus_eps / previous_eps) - 1.0) * 100.0
-        previous_eps = consensus_eps
-
+    quarters = _nasdaq_quarterly_eps(normalized)
+    years = _nasdaq_yearly_eps_rows(normalized)
+    projection = online_projection_from_nasdaq(quarters, years)
+    if not any(value is not None for value in projection["earnings_growth"]):
+        raise ValueError(f"Nasdaq has no analyst EPS consensus for {normalized}")
+    now = datetime.now(timezone.utc).isoformat()
     return {
-        "source": estimates_source,
-        "source_url": stockanalysis_url,
-        "secondary_sources": [
-            {
-                "source": "nasdaq-analyst-earnings-forecast",
-                "source_url": NASDAQ_ANALYST_EARNINGS_URL.format(ticker=normalized),
-            },
-        ],
-        "fetched_at": datetime.now(timezone.utc).isoformat(),
-        "as_of": last_updated,
-        "revenue_growth": [revenue_this.get("growth"), revenue_next.get("growth"), None],
-        "earnings_growth": earnings_growth,
-        "revenue_estimates": [revenue_this.get("this"), revenue_next.get("this"), None],
-        "eps_estimates": eps_estimates,
-        "revenue_estimate_counts": [analyst_count, None, None],
-        "eps_estimate_counts": eps_estimate_counts,
+        "source": "nasdaq-consensus",
+        "source_url": NASDAQ_ANALYST_EARNINGS_URL.format(ticker=normalized),
+        "fetched_at": now,
+        "as_of": now[:10],
+        **projection,
     }
+
+
+def refresh_online_projections(tickers: list[str]) -> dict[str, Any]:
+    """Re-pull only the online projection (analyst consensus) for each ticker.
+
+    Leaves the SEC actuals as they are. A ticker the source does not cover
+    keeps no projection and records why.
+    """
+    stored = load_reported_fundamentals()
+    normalized = sorted({normalize_ticker(ticker) for ticker in tickers if normalize_ticker(ticker)})
+    refreshed, errors = [], {}
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        futures = {executor.submit(fetch_online_projection, ticker): ticker for ticker in normalized}
+        for future in as_completed(futures):
+            ticker = futures[future]
+            entry = stored.setdefault(ticker, {"ticker": ticker})
+            try:
+                entry["online_projection"] = future.result()
+                entry.pop("online_projection_error", None)
+                refreshed.append(ticker)
+            except Exception as exc:
+                entry.pop("online_projection", None)
+                entry["online_projection_error"] = str(exc)
+                errors[ticker] = str(exc)
+    save_reported_fundamentals(stored)
+    return {"refreshed": sorted(refreshed), "errors": dict(sorted(errors.items()))}
 
 
 def _duration_days(fact: dict[str, Any]) -> int | None:
