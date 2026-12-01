@@ -888,3 +888,85 @@ def build_portfolio_views(
         },
         "data_issues": data_issues,
     }
+
+
+ACTUALS_FIELDS = ("latest_quarter_revenue", "latest_quarter_net_income", "shares_outstanding")
+
+
+def _scenario_forecast(state: dict[str, Any], current_price: float | None, growth_pe_table: Any) -> dict[str, Any]:
+    """Each scenario's EPS, P/E and 3-year target, the same math as Holdings."""
+    shared_growth_weight = state["base"]["growth_weight_pct"]  # see _build_summary_row
+    result = {}
+    for scenario_name in SCENARIO_NAMES:
+        scenario = state[scenario_name]
+        df, summary = build_scenario_matrix(
+            current_price=current_price,
+            latest_quarter_revenue=state.get("latest_quarter_revenue"),
+            latest_quarter_net_income=state.get("latest_quarter_net_income"),
+            shares_outstanding=state.get("shares_outstanding"),
+            rev_growth_rates=scenario["rev_growth_rates"],
+            net_income_growth_rates=scenario["net_income_growth_rates"],
+            durable_growth_view=scenario["durable_growth_view"],
+            growth_weight_pct=shared_growth_weight,
+            growth_pe_table=growth_pe_table,
+        )
+        summary = summary or {}
+        eps_y3 = safe_float(df.loc["EPS", "Year 3"]) if df is not None else None
+        result[scenario_name] = {
+            "eps_now": summary.get("annualized_eps"),
+            "eps_y3": eps_y3,
+            "current_pe": summary.get("current_pe"),
+            "growth_implied_pe": summary.get("growth_implied_pe"),
+            "exit_pe": summary.get("blended_future_pe"),
+            "price_y3": summary.get("price_y3"),
+            "cagr_y3": summary.get("cagr_y3"),
+        }
+    return result
+
+
+def forecast_snapshots(
+    raw_states: dict[str, dict[str, Any] | None],
+    settings: dict[str, Any],
+    reported_fundamentals: dict[str, Any] | None = None,
+    actuals_overrides: dict[str, dict[str, float]] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Forecast numbers for each ticker from the given saved inputs.
+
+    `actuals_overrides` replaces the latest quarter or share count after the
+    reported-filing overlay, for what-if checks. Prices come from the cached
+    quotes, imported closes and intraday samples, as on Holdings.
+    """
+    tickers = sorted(raw_states)
+    if not tickers:
+        return {}
+    growth_pe_table = settings.get("growth_pe_table", DEFAULT_GROWTH_PE_TABLE)
+    price_history = load_price_history_store()
+    try:
+        intraday_samples = latest_session_prices(tickers)
+    except Exception as exc:
+        print(f"Intraday quotes unavailable: {exc}")
+        intraday_samples = {}
+    market_df = get_live_market_data(tickers, force_refresh=False, max_age_hours=99999)
+    results = {}
+    for ticker in tickers:
+        row_match = market_df[market_df["ticker"] == ticker]
+        market_row = row_match.iloc[0].to_dict() if not row_match.empty else {"ticker": ticker}
+        market_row = _apply_price_store_fallback(market_row, ticker, price_history)
+        market_row = _apply_intraday_quote(market_row, intraday_samples.get(ticker))
+        raw = raw_states[ticker]
+        state = prepare_ticker_state(raw if isinstance(raw, dict) else None, market_row, (reported_fundamentals or {}).get(ticker))
+        for field, value in ((actuals_overrides or {}).get(ticker) or {}).items():
+            if field in ACTUALS_FIELDS and safe_float(value) is not None:
+                state[field] = safe_float(value)
+        price = safe_float(market_row.get("price"))
+        results[ticker] = {
+            "price": price,
+            "actuals_source": state.get("actuals_source_used"),
+            "actuals_period_end": state.get("actuals_reported_period_end"),
+            "latest_quarter_revenue": safe_float(state.get("latest_quarter_revenue")),
+            "latest_quarter_net_income": safe_float(state.get("latest_quarter_net_income")),
+            "shares_outstanding": safe_float(state.get("shares_outstanding")),
+            "growth_weight_pct": safe_float(state["base"].get("growth_weight_pct")),
+            "scenarios": _scenario_forecast(state, price, growth_pe_table),
+        }
+    return results

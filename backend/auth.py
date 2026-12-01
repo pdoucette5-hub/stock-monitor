@@ -129,6 +129,7 @@ PUBLIC_API_PATHS = {
     # The scheduled news task: checked against the price-import secret.
     "/api/news/context",
     "/api/news/ingest",
+    "/api/news/what-if",
 }
 
 FULL_ACCESS_ONLY_EXACT_PATHS = {
