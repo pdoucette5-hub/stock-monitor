@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import { answerNewsSuggestion } from '../lib/api'
-import { DAY_MS } from '../lib/newsFlag'
 
 // News on held stocks, written by the scheduled Claude task (see
 // backend/routers/news.py). Suggested assumption changes wait here for
@@ -15,10 +14,10 @@ const SCENARIO_LABELS = { bear: 'Bear', base: 'Base', bull: 'Bull' }
 const FIELD_LABELS = { rev_growth_rates: 'Revenue growth', net_income_growth_rates: 'Net income growth', durable_growth_view: 'Durable growth' }
 const ACTUALS_LABELS = { latest_quarter_revenue: 'Latest quarter revenue', latest_quarter_net_income: 'Latest quarter net income', shares_outstanding: 'Shares outstanding' }
 export function NewsLabel({ flag }) {
-  if (!flag) return null
-  return flag === 'review'
-    ? <span title="A suggested forecast change is waiting on the News tab" className="whitespace-nowrap rounded-full bg-blue-600 px-1.5 py-px text-[10px] font-semibold text-white">Review forecast</span>
-    : <span title="News that moves the forecast; open the News tab" className="whitespace-nowrap rounded-full bg-red-600 px-1.5 py-px text-[10px] font-semibold text-white">Material news</span>
+  if (flag === 'review') return <span title="A suggested forecast change is waiting on the News tab" className="whitespace-nowrap rounded-full bg-blue-600 px-1.5 py-px text-[10px] font-semibold text-white">Review forecast</span>
+  if (flag === 'material') return <span title="News that moves the forecast; open the News tab" className="whitespace-nowrap rounded-full bg-red-600 px-1.5 py-px text-[10px] font-semibold text-white">Material news</span>
+  if (flag === 'watch') return <span title="New stories worth watching; open the News tab" className="whitespace-nowrap rounded-full border border-amber-200 bg-amber-50 px-1.5 py-px text-[10px] font-semibold text-amber-800">Worth watching</span>
+  return null
 }
 
 function when(value) {
@@ -138,26 +137,4 @@ export function NewsPanel({ ticker, entry, lastRunAt, answered }) {
     </section>
     {lastRunAt && <div className="text-[11px] text-slate-500">News last checked {when(lastRunAt)}</div>}
   </div>
-}
-
-// Top of Holdings: pending forecast changes and important stories from the last day.
-export function NewsDigest({ news, open }) {
-  const tickers = news?.tickers || {}
-  const rows = Object.entries(tickers).map(([ticker, entry]) => {
-    const recent = (entry.items || []).filter((item) => item.impact !== 'noise' && Date.now() - Date.parse(item.found_at) < DAY_MS)
-    const pending = (entry.suggestions || []).filter((s) => s.status === 'pending').length
-    const top = recent.some((item) => item.impact === 'thesis') ? 'thesis' : recent.length ? 'watch' : null
-    return { ticker, recent, pending, top }
-  }).filter((row) => row.pending || row.recent.length)
-    .sort((a, b) => (b.pending - a.pending) || ((b.top === 'thesis') - (a.top === 'thesis')) || (b.recent.length - a.recent.length))
-  if (!news) return null
-  return <section aria-label="News" className="mb-3 rounded-2xl border border-slate-200 bg-white px-5 py-3 shadow-sm">
-    <div className="flex flex-wrap items-baseline justify-between gap-2"><h2 className="text-sm font-bold text-slate-950">News</h2><span className="text-[11px] text-slate-500">{news.last_run_at ? `Last checked ${when(news.last_run_at)}` : 'The scheduled news check has not run yet'}</span></div>
-    {!rows.length ? <p className="mt-1 text-sm text-slate-500">Nothing important in the last day.</p> : <div className="mt-2 flex flex-wrap gap-2">{rows.map((row) => <button key={row.ticker} type="button" onClick={() => open(row.ticker)} className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-1.5 text-left text-xs hover:bg-slate-50">
-      <span className="font-bold text-slate-950">{row.ticker}</span>
-      {row.top && <Impact impact={row.top} />}
-      {row.recent.length > 0 && <span className="text-slate-500">{row.recent.length} {row.recent.length === 1 ? 'story' : 'stories'}</span>}
-      {row.pending > 0 && <span className="rounded-full bg-blue-600 px-2 py-0.5 text-[11px] font-semibold text-white">Forecast change to review</span>}
-    </button>)}</div>}
-  </section>
 }

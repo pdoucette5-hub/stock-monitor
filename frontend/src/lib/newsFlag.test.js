@@ -17,8 +17,15 @@ test('material news shows until the News tab is opened', () => {
   assert.equal(newsFlag(entry, '2026-12-01T15:00:00Z', now), 'material')
 })
 
-test('only thesis news from the last week counts', () => {
-  assert.equal(newsFlag({ items: [item('watch', '2026-12-01T16:00:00Z')] }, null, now), null)
+test('worth-watching news gets a quieter label for 3 days', () => {
+  assert.equal(newsFlag({ items: [item('watch', '2026-12-01T16:00:00Z')] }, null, now), 'watch')
+  assert.equal(newsFlag({ items: [item('watch', '2026-12-01T16:00:00Z')] }, '2026-12-01T17:00:00Z', now), null)
+  assert.equal(newsFlag({ items: [item('watch', '2026-11-27T16:00:00Z')] }, null, now), null)
+  assert.equal(newsFlag({ items: [item('noise', '2026-12-01T16:00:00Z')] }, null, now), null)
+  assert.equal(newsFlag({ items: [item('watch', '2026-12-01T16:00:00Z'), item('thesis', '2026-12-01T15:00:00Z')] }, null, now), 'material')
+})
+
+test('only thesis news from the last week counts as material', () => {
   assert.equal(newsFlag({ items: [item('thesis', '2026-11-20T16:00:00Z')] }, null, now), null)
   assert.equal(newsFlag(undefined, null, now), null)
 })
