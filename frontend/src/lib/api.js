@@ -216,6 +216,19 @@ export function importTransactions(files, accountMappings = {}, commit = false) 
   })
 }
 
+// News on held stocks from the scheduled Claude task.
+export function fetchNews() {
+  return request('/api/news')
+}
+
+export function answerNewsSuggestion(ticker, suggestionId, action) {
+  const normalized = encodeURIComponent(String(ticker).trim().toUpperCase())
+  return request(`/api/news/${normalized}/suggestions/${encodeURIComponent(suggestionId)}`, {
+    method: 'POST',
+    body: JSON.stringify({ action }),
+  })
+}
+
 export function saveStockScenario(ticker, payload) {
   const normalized = encodeURIComponent(String(ticker).trim().toUpperCase())
   return request(`/api/stock/${normalized}`, {

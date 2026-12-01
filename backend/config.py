@@ -26,6 +26,7 @@ PORTFOLIO_EVENTS_FILE = BASE_DIR / "cache" / "portfolio_events.json"
 ASSUMPTION_SNAPSHOTS_FILE = BASE_DIR / "cache" / "assumption_snapshots.json"
 REPORTED_FUNDAMENTALS_FILE = BASE_DIR / "cache" / "reported_fundamentals.json"
 EARNINGS_CALENDAR_FILE = BASE_DIR / "cache" / "earnings_calendar.json"
+NEWS_FEED_FILE = BASE_DIR / "cache" / "news_feed.json"
 TICKERS_FILE = BASE_DIR / "config" / "tickers.yaml"
 
 PRICE_IMPORT_SECRET = os.getenv("PRICE_IMPORT_SECRET", "")

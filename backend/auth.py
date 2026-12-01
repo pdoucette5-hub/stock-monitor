@@ -126,6 +126,9 @@ PUBLIC_API_PATHS = {
     "/api/prices/intraday/sample",
     "/api/forecasts/quarterly-snapshot",
     "/api/accounts/merge",
+    # The scheduled news task: checked against the price-import secret.
+    "/api/news/context",
+    "/api/news/ingest",
 }
 
 FULL_ACCESS_ONLY_EXACT_PATHS = {
@@ -143,6 +146,7 @@ FULL_ACCESS_ONLY_EXACT_PATHS = {
 }
 
 FULL_ACCESS_ONLY_PREFIXES = (
+    "/api/news",
     "/api/position/",
     "/api/transactions",
 )
