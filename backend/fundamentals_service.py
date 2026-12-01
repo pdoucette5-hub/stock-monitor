@@ -153,14 +153,27 @@ def _growth_pct(later: float | None, earlier: float | None) -> float | None:
 ONE_OFF_SURPRISE = 0.5
 
 
-def online_projection_from_nasdaq(quarters: list[dict[str, Any]], years: list[dict[str, Any]]) -> dict[str, Any]:
-    """Analyst consensus EPS growth, on the same adjusted basis throughout.
+# The lowest and highest estimates are single analysts, so they are shown only
+# for fiscal years at least this many analysts cover.
+MIN_ANALYSTS_FOR_RANGE = 5
+# An extreme this far from the consensus (under a quarter, or over four times)
+# is one analyst's outlier, not a bear or bull case, so it is left out too.
+OUTLIER_RATIO = 4.0
+RANGE_FIELDS = {"bear": "lowEPSForecast", "base": "consensusEPSForecast", "bull": "highEPSForecast"}
 
-    Y1: the next four quarters' consensus against the last four reported
-    quarters, the analysts' version of the forecast's year 1 (which grows from
-    the latest quarter). Y2: the step between the next two fiscal years that
-    are wholly forecast (the current year already includes reported quarters).
-    Nasdaq has no revenue estimates.
+
+def online_projection_from_nasdaq(quarters: list[dict[str, Any]], years: list[dict[str, Any]]) -> dict[str, Any]:
+    """Analyst EPS growth, on the same adjusted basis throughout, for the
+    lowest estimate (bear), the consensus average (base) and the highest (bull).
+
+    Y1: twelve months ahead against the last four reported quarters, the
+    analysts' version of the forecast's year 1 (which grows from the latest
+    quarter). For the consensus that is the next four quarters' estimates; the
+    low and high scale it by where they sit against the consensus for the next
+    full fiscal year. Y2: the step between the next two fiscal years that are
+    wholly forecast (the current year already includes reported quarters).
+    Each scenario is a path of EPS levels, so its year-2 EPS is that year's
+    lowest (or highest) estimate. Nasdaq has no revenue estimates.
     """
     previous = [row for row in quarters if row.get("type") == "PreviousQuarter"][-4:]
     upcoming = [_parse_compact_number(row.get("consensus")) for row in quarters if row.get("type") == "UpcomingQuarter"][:4]
@@ -175,21 +188,73 @@ def online_projection_from_nasdaq(quarters: list[dict[str, Any]], years: list[di
         base.append(actual)
     trailing = sum(base) if len(base) == 4 and None not in base else None
     forward = sum(upcoming) if len(upcoming) == 4 and None not in upcoming else None
-    annual = [(str(row.get("fiscalEnd") or ""), _parse_compact_number(row.get("consensusEPSForecast"))) for row in years[:3]]
-    step = annual[1:3] if len(annual) == 3 else []
-    counts = [_parse_compact_number(row.get("noOfEstimates")) for row in years[:3]]
+    rows = years[:3]
+    counts = [_parse_compact_number(row.get("noOfEstimates")) for row in rows]
+    # The next two fiscal years wholly forecast: Nasdaq's second and third rows.
+    next_years = rows[1:3] if len(rows) == 3 else []
+    next_counts = counts[1:3] if len(rows) == 3 else []
+
+    def level(row: dict[str, Any], scenario: str) -> float | None:
+        return _parse_compact_number(row.get(RANGE_FIELDS[scenario]))
+
+    def usable(index: int, scenario: str) -> tuple[bool, str | None]:
+        """Whether this year's low or high can stand for a bear or bull case."""
+        if scenario == "base":
+            return True, None
+        row, count = next_years[index], next_counts[index] or 0
+        end = row.get("fiscalEnd")
+        if count < MIN_ANALYSTS_FOR_RANGE:
+            return False, f"FY {end}: only {count:g} analysts"
+        extreme, consensus = level(row, scenario), level(row, "base")
+        if extreme is None or consensus is None or consensus <= 0:
+            return False, f"FY {end}: no {'low' if scenario == 'bear' else 'high'} estimate"
+        if extreme < consensus / OUTLIER_RATIO or extreme > consensus * OUTLIER_RATIO:
+            return False, f"FY {end}: the {'lowest' if scenario == 'bear' else 'highest'} estimate (${extreme:g} vs ${consensus:g} consensus) looks like one analyst's outlier"
+        return True, None
+
+    scenarios = {}
+    for scenario in RANGE_FIELDS:
+        y1 = y2 = level_y1 = level_y2 = None
+        notes: list[str] = []
+        if next_years:
+            ok_first, note_first = usable(0, scenario)
+            ok_second, note_second = usable(1, scenario)
+            notes = [note for note in (note_first, note_second) if note]
+            first, second = level(next_years[0], scenario), level(next_years[1], scenario)
+            consensus_first = level(next_years[0], "base")
+            if ok_first and forward is not None and first is not None and consensus_first and consensus_first > 0:
+                level_y1 = forward * first / consensus_first
+                y1 = _growth_pct(level_y1, trailing)
+            if ok_first and ok_second:
+                level_y2 = second
+                y2 = _growth_pct(second, first)
+        elif scenario == "base":
+            level_y1 = forward
+            y1 = _growth_pct(forward, trailing)
+        scenarios[scenario] = {
+            "earnings_growth": [y1, y2, None],
+            "eps_levels": [None if level_y1 is None else round(level_y1, 4), None if level_y2 is None else round(level_y2, 4), None],
+            "notes": notes,
+        }
+    annual = [(str(row.get("fiscalEnd") or ""), row) for row in rows]
     return {
-        "earnings_growth": [_growth_pct(forward, trailing), _growth_pct(step[1][1], step[0][1]) if step else None, None],
+        # The consensus, as before, for anything that reads only one projection.
+        "earnings_growth": scenarios["base"]["earnings_growth"],
         "revenue_growth": [None, None, None],
+        "scenarios": scenarios,
         "periods": [
             "Next 4 quarters vs last 4" if forward is not None and trailing is not None else None,
-            f"FY {step[1][0]} vs FY {step[0][0]}" if step else None,
+            f"FY {annual[2][0]} vs FY {annual[1][0]}" if next_years else None,
             None,
         ],
         "trailing_eps": None if trailing is None else round(trailing, 4),
         "forward_eps": None if forward is None else round(forward, 4),
         "one_off_quarters": one_offs,
-        "annual_eps_estimates": [{"fiscal_end": end, "eps": eps, "estimates": count} for (end, eps), count in zip(annual, counts)],
+        "min_analysts_for_range": MIN_ANALYSTS_FOR_RANGE,
+        "annual_eps_estimates": [
+            {"fiscal_end": end, "low": level(row, "bear"), "eps": level(row, "base"), "high": level(row, "bull"), "estimates": count}
+            for (end, row), count in zip(annual, counts)
+        ],
     }
 
 

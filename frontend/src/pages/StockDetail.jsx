@@ -205,6 +205,7 @@ function buildOnlineProjection(reported) {
     revenueGrowth: getProjectionMetric(projection, 'revenue_growth'),
     earningsGrowth: getProjectionMetric(projection, 'earnings_growth'),
     periods: Array.isArray(projection.periods) ? projection.periods : [],
+    scenarios: projection.scenarios && typeof projection.scenarios === 'object' ? projection.scenarios : null,
     oneOffQuarters: Array.isArray(projection.one_off_quarters) ? projection.one_off_quarters : [],
   }
 }
@@ -1480,6 +1481,13 @@ function ScenarioBlock({ scenarioKey, title, headerClass, values, onlineProjecti
   const projectionSource = onlineProjection?.source ?? 'not pulled'
   const projectionAsOf = onlineProjection?.asOf
   const hasProjection = Boolean(onlineProjection)
+  // Bear shows the lowest analyst estimate, base the consensus (average),
+  // bull the highest. Projections saved before the range existed have only
+  // the consensus, so bear and bull wait for the next refresh.
+  const scenarioProjection = onlineProjection?.scenarios?.[scenarioKey]
+  const earningsGrowth = scenarioProjection?.earnings_growth ?? (scenarioKey === 'base' ? onlineProjection?.earningsGrowth : null)
+  const yearTwoEps = scenarioProjection?.eps_levels?.[1]
+  const rangeLabel = { bear: 'Lowest analyst estimate', base: 'Analyst consensus (average)', bull: 'Highest analyst estimate' }[scenarioKey]
 
   return (
     <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
@@ -1564,7 +1572,7 @@ function ScenarioBlock({ scenarioKey, title, headerClass, values, onlineProjecti
                 Online Projection
               </p>
               <p className="mt-1 text-xs text-slate-500">
-                Read-only consensus benchmark.
+                Read-only benchmark: {rangeLabel?.toLowerCase() || 'analyst consensus'}.
               </p>
             </div>
             <span className="rounded-full bg-slate-100 px-2 py-1 text-xs font-medium text-slate-600">
@@ -1579,14 +1587,17 @@ function ScenarioBlock({ scenarioKey, title, headerClass, values, onlineProjecti
           />
           <ProjectionRows
             title="Earnings Growth"
-            values={onlineProjection?.earningsGrowth}
+            values={earningsGrowth || []}
             periods={onlineProjection?.periods}
           />
 
           <div className="mt-4 space-y-1 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-500">
             {hasProjection ? <>
-              <div>Analyst consensus EPS, as of {formatDate(projectionAsOf)}.</div>
+              <div>{rangeLabel || 'Analyst consensus'} EPS, as of {formatDate(projectionAsOf)}.</div>
               {onlineProjection.periods?.map((period, idx) => period && <div key={idx}>Y{idx + 1}: {period}</div>)}
+              {yearTwoEps != null && onlineProjection.periods?.[1] && <div>Y2 ends at EPS ${Number(yearTwoEps).toFixed(2)} ({onlineProjection.periods[1].split(' vs ')[0]}).</div>}
+              {scenarioProjection?.notes?.map((note) => <div key={note}>Left out: {note}.</div>)}
+              {!scenarioProjection && scenarioKey !== 'base' && <div>Refresh online data to see the analyst range.</div>}
               {onlineProjection.oneOffQuarters?.length > 0 && <div>One-off quarters counted at consensus: {onlineProjection.oneOffQuarters.join('; ')}</div>}
             </> : onlineProjectionError ? `No online projection: ${onlineProjectionError}` : 'No online projection has been saved for this ticker yet.'}
           </div>
