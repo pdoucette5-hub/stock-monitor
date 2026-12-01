@@ -87,10 +87,36 @@ class PreviousCloseCorrectionTests(unittest.TestCase):
         self.assertEqual(previous_close_corrections([{"ticker": "AAPL", "date": "2026-11-30", "previous_close": 358.6}], store), [])
 
     def test_does_not_overwrite_across_a_missing_weekday(self):
-        # Friday after Thanksgiving: a holiday looks like a missing day, so
-        # Wednesday's close is not touched.
+        # After Thanksgiving, Wednesday's stored close is never changed; the
+        # quote's previous close goes on the day before Friday's session.
         store = {"AAPL": [{"date": "2026-11-25", "close": 355.58}]}
-        self.assertEqual(previous_close_corrections([{"ticker": "AAPL", "date": "2026-11-27", "previous_close": 360.0}], store), [])
+        rows = previous_close_corrections([{"ticker": "AAPL", "date": "2026-11-27", "previous_close": 360.0}], store)
+        self.assertEqual([(r["date"], r["close"]) for r in rows], [("2026-11-26", 360.0)])
+
+    def test_holiday_adds_nothing(self):
+        store = {"AAPL": [{"date": "2026-11-25", "close": 355.58}]}
+        self.assertEqual(previous_close_corrections([{"ticker": "AAPL", "date": "2026-11-27", "previous_close": 355.58}], store), [])
+
+    def test_missing_half_day_is_filled(self):
+        # Nasdaq's history skipped ONEQ's Friday half day; Monday's quote has it.
+        store = {"ONEQ": [{"date": "2026-11-25", "close": 93.07}, {"date": "2026-11-30", "close": 96.5}]}
+        rows = previous_close_corrections([{"ticker": "ONEQ", "date": "2026-11-30", "previous_close": 95.4}], store)
+        self.assertEqual(rows, [{"ticker": "ONEQ", "date": "2026-11-27", "close": 95.4, "source": "quote-previous-close"}])
+
+    def test_import_checks_index_funds_after_the_close(self):
+        from zoneinfo import ZoneInfo
+        from backend.routers import prices
+        et = ZoneInfo("America/New_York")
+        closed = int(datetime(2026, 11, 30, 16, 0, tzinfo=et).timestamp())
+        pre_open = int(datetime(2026, 12, 1, 8, 0, tzinfo=et).timestamp())
+        quotes = {"ONEQ": {"ticker": "ONEQ", "timestamp": closed, "close": 96.5, "previous_close": 95.4},
+                  "SPY": {"ticker": "SPY", "timestamp": pre_open, "close": 733.0, "previous_close": 732.92}}
+        store = {"ONEQ": [{"date": "2026-11-25", "close": 93.07}, {"date": "2026-11-30", "close": 96.5}],
+                 "SPY": [{"date": "2026-11-30", "close": 700.0}]}
+        with mock.patch.object(prices, "_finnhub_quote", side_effect=lambda t: quotes[t]), \
+             mock.patch.object(prices, "previous_close_corrections", side_effect=lambda q: previous_close_corrections(q, store)):
+            rows = prices._index_close_corrections()
+        self.assertEqual([(r["ticker"], r["date"], r["close"]) for r in rows], [("ONEQ", "2026-11-27", 95.4)])
 
     def test_monday_fixes_friday_across_the_weekend(self):
         store = {"SPY": [{"date": "2026-11-27", "close": 700.0}]}

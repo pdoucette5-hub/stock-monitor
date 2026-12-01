@@ -261,8 +261,10 @@ def previous_close_corrections(
     The stored close for the session before it is replaced when it differs by
     more than `tolerance` (0.1%), e.g. a close saved from an after-hours trade
     or from a mid-day push when the overnight push failed. Only the day right
-    before the quote's session is touched: when a weekday lies between them
-    (a holiday, or a day with no stored price) it is left alone.
+    before the quote's session is touched; the stored days before it are never
+    changed. When a weekday lies between them, the previous session's close is
+    added on the latest weekday before the quote's session, unless it matches
+    the stored close (a holiday).
     """
     store = store if store is not None else load_price_history_store()
     corrections: list[dict[str, Any]] = []
@@ -285,6 +287,18 @@ def previous_close_corrections(
                 break
             between += timedelta(days=1)
         if weekday_between:
+            # A session this ticker has no close for, e.g. a half day the
+            # history skipped. Add it on the latest weekday before the quote's
+            # session. After a holiday the previous close equals the stored
+            # one, so nothing is added (and a holiday row would only repeat the
+            # prior close, as the sheet's own rows for closed days do).
+            stored = _safe_float(last.get("close"))
+            if stored > 0 and abs(stored - previous) / previous <= tolerance:
+                continue
+            missing = _parse_date(session) - timedelta(days=1)
+            while missing.weekday() >= 5:
+                missing -= timedelta(days=1)
+            corrections.append({"ticker": ticker, "date": missing.isoformat(), "close": previous, "source": "quote-previous-close"})
             continue
         stored = _safe_float(last.get("close"))
         if stored > 0 and abs(stored - previous) / previous <= tolerance:

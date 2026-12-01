@@ -99,6 +99,8 @@ def import_price_history(
             )
         except (requests.RequestException, ValueError, KeyError) as exc:
             print(f"Benchmark history backfill unavailable: {exc}")
+        pushed = {(str(row.get("ticker", "")).upper(), str(row.get("date"))) for row in import_rows}
+        import_rows.extend(row for row in _index_close_corrections() if (row["ticker"], row["date"]) not in pushed)
 
         # A required ticker missing from the sheet's push: send the sheet its list.
         from backend.sheets_service import sync_sheet_if_missing_required
@@ -187,6 +189,48 @@ def get_price_comparison(
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
+def _finnhub_quote(ticker: str) -> dict[str, Any]:
+    if not INTRADAY_FINNHUB_API_KEY:
+        raise ValueError("INTRADAY_FINNHUB_API_KEY is not configured")
+    response = requests.get(
+        "https://finnhub.io/api/v1/quote",
+        params={"symbol": ticker, "token": INTRADAY_FINNHUB_API_KEY},
+        timeout=20,
+    )
+    response.raise_for_status()
+    quote = response.json()
+    return {
+        "ticker": ticker,
+        "timestamp": int(quote.get("t") or time.time()),
+        "close": safe_float(quote.get("c")) or 0.0,
+        # Finnhub's official close for the session before this quote's.
+        "previous_close": safe_float(quote.get("pc")),
+    }
+
+
+def _index_close_corrections() -> list[dict[str, Any]]:
+    """SPY and ONEQ: fix or fill the previous session's close from Finnhub.
+
+    The sampler only runs during market hours, so the import (all evening and
+    night) also checks the index funds, e.g. a half-day close Nasdaq's history
+    skipped. The quote's session is the day of its last trade, so an evening
+    or pre-market quote still pairs its previous close with the right day.
+    """
+    market_tz = ZoneInfo("America/New_York")
+    quotes = []
+    for ticker in sorted(INDEX_TICKERS):
+        try:
+            sample = _finnhub_quote(ticker)
+            traded = datetime.fromtimestamp(int(sample["timestamp"]), tz=market_tz)
+        except Exception as exc:
+            print(f"{ticker} quote unavailable for previous close: {exc}")
+            continue
+        if (traded.hour, traded.minute) < (9, 30):
+            continue
+        quotes.append({"ticker": ticker, "date": traded.date().isoformat(), "previous_close": sample["previous_close"]})
+    return previous_close_corrections(quotes)
+
+
 def _previous_close_corrections(samples: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Corrections from quotes taken during today's regular session."""
     market_tz = ZoneInfo("America/New_York")
@@ -235,22 +279,7 @@ def sample_intraday_prices(
                 raise ValueError("Nasdaq did not return a VENU trade")
             timestamp = int(datetime.fromisoformat(str(quote["fetched_at"])).timestamp())
             return {"ticker": ticker, "timestamp": timestamp, "close": float(quote["close"]), "previous_close": quote.get("previous_close")}
-        if not INTRADAY_FINNHUB_API_KEY:
-            raise ValueError("INTRADAY_FINNHUB_API_KEY is not configured")
-        response = requests.get(
-            "https://finnhub.io/api/v1/quote",
-            params={"symbol": ticker, "token": INTRADAY_FINNHUB_API_KEY},
-            timeout=20,
-        )
-        response.raise_for_status()
-        quote = response.json()
-        return {
-            "ticker": ticker,
-            "timestamp": int(quote.get("t") or time.time()),
-            "close": safe_float(quote.get("c")) or 0.0,
-            # Finnhub's official close for the session before this quote's.
-            "previous_close": safe_float(quote.get("pc")),
-        }
+        return _finnhub_quote(ticker)
 
     with ThreadPoolExecutor(max_workers=min(8, max(1, len(tickers)))) as executor:
         futures = {executor.submit(fetch_quote, ticker): ticker for ticker in tickers}
