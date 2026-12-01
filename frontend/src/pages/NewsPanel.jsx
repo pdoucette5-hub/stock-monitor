@@ -13,11 +13,18 @@ const IMPACT = {
 const SCENARIO_LABELS = { bear: 'Bear', base: 'Base', bull: 'Bull' }
 const FIELD_LABELS = { rev_growth_rates: 'Revenue growth', net_income_growth_rates: 'Net income growth', durable_growth_view: 'Durable growth' }
 const ACTUALS_LABELS = { latest_quarter_revenue: 'Latest quarter revenue', latest_quarter_net_income: 'Latest quarter net income', shares_outstanding: 'Shares outstanding' }
+// Short enough to sit on the ticker line without making the row taller;
+// the tooltip says what each means.
+const LABELS = {
+  review: ['Review', 'A suggested forecast change is waiting on the News tab', 'bg-blue-600 text-white'],
+  material: ['News', 'Material news: it moves the forecast. Open the News tab', 'bg-red-600 text-white'],
+  watch: ['News', 'New stories worth watching. Open the News tab', 'border border-amber-200 bg-amber-50 text-amber-800'],
+}
+
 export function NewsLabel({ flag }) {
-  if (flag === 'review') return <span title="A suggested forecast change is waiting on the News tab" className="whitespace-nowrap rounded-full bg-blue-600 px-1.5 py-px text-[10px] font-semibold text-white">Review forecast</span>
-  if (flag === 'material') return <span title="News that moves the forecast; open the News tab" className="whitespace-nowrap rounded-full bg-red-600 px-1.5 py-px text-[10px] font-semibold text-white">Material news</span>
-  if (flag === 'watch') return <span title="New stories worth watching; open the News tab" className="whitespace-nowrap rounded-full border border-amber-200 bg-amber-50 px-1.5 py-px text-[10px] font-semibold text-amber-800">Worth watching</span>
-  return null
+  const label = LABELS[flag]
+  if (!label) return null
+  return <span title={label[1]} className={`shrink-0 self-center whitespace-nowrap rounded-full px-1 text-[10px] font-semibold leading-4 ${label[2]}`}>{label[0]}</span>
 }
 
 function when(value) {
