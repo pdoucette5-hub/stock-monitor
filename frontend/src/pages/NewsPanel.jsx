@@ -18,7 +18,7 @@ const ACTUALS_LABELS = { latest_quarter_revenue: 'Latest quarter revenue', lates
 const LABELS = {
   review: ['Review', 'A suggested forecast change is waiting on the News tab', 'bg-blue-600 text-white'],
   material: ['News', 'Material news: it moves the forecast. Open the News tab', 'bg-red-600 text-white'],
-  watch: ['News', 'New stories worth watching. Open the News tab', 'border border-amber-200 bg-amber-50 text-amber-800'],
+  watch: ['News', 'New stories worth watching, or a check on a sharp move. Open the News tab', 'border border-amber-200 bg-amber-50 text-amber-800'],
 }
 
 export function NewsLabel({ flag }) {
@@ -76,6 +76,21 @@ function TargetImpact({ impact }) {
   })}</div>
 }
 
+// The latest check on a sharp move in the last 3 days: why the stock moved.
+function MoveCheck({ checks }) {
+  const [openedAt] = useState(() => Date.now())
+  const check = (checks || []).at(-1)
+  if (!check || openedAt - Date.parse(check.checked_at) > 3 * 24 * 60 * 60 * 1000) return null
+  const up = check.move_pct >= 0
+  return <section className="rounded-xl border border-slate-200 bg-white p-4">
+    <div className="flex flex-wrap items-baseline justify-between gap-2">
+      <h3 className="text-sm font-bold text-slate-950">Why it moved · <span className={up ? 'text-emerald-600' : 'text-red-600'}>{up ? 'up' : 'down'} {Math.abs(check.move_pct).toFixed(1)}%</span>{check.market_move_pct != null && <span className="font-medium text-slate-500"> · Nasdaq {check.market_move_pct >= 0 ? '+' : ''}{Number(check.market_move_pct).toFixed(1)}%</span>}</h3>
+      <span className="text-[11px] text-slate-500">{when(check.checked_at)}{check.cause_found ? '' : ' · no clear cause'}</span>
+    </div>
+    <p className="mt-2 whitespace-pre-line text-sm text-slate-700">{check.explanation}</p>
+  </section>
+}
+
 function Impact({ impact }) {
   const style = IMPACT[impact] || IMPACT.noise
   return <span className={`whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold ${style.badge}`}>{style.label}</span>
@@ -129,6 +144,7 @@ export function NewsPanel({ ticker, entry, lastRunAt, answered }) {
   const suggestions = [...(entry.suggestions || [])].reverse().filter((s) => s.status !== 'superseded').slice(0, 3)
   return <div className="space-y-4 px-5 py-5 sm:px-7">
     {entry.summary && <section><div className="flex items-baseline justify-between gap-2"><h2 className="text-sm font-bold uppercase tracking-wide text-slate-500">What&apos;s going on</h2><span className="text-[11px] text-slate-500">{when(entry.summary_at)}</span></div><p className="mt-2 whitespace-pre-line text-sm leading-relaxed text-slate-800">{entry.summary}</p></section>}
+    <MoveCheck checks={entry.move_checks} />
     {(entry.earnings_reviews || []).slice(-1).map((review) => <section key={review.for_date} className="rounded-xl border border-slate-200 bg-white p-4">
       <div className="flex flex-wrap items-baseline justify-between gap-2"><h3 className="text-sm font-bold text-slate-950">Earnings check-in · {review.for_date}</h3><span className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${review.verdict === 'holds' ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-blue-200 bg-blue-50 text-blue-700'}`}>{review.verdict === 'holds' ? 'Assumptions hold' : 'Change suggested'}</span></div>
       <p className="mt-2 whitespace-pre-line text-sm text-slate-700">{review.notes}</p>

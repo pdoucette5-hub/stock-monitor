@@ -148,6 +148,70 @@ class NewsTests(unittest.TestCase):
     def _amd_context(self):
         return next(h for h in news.news_context(x_import_secret="s3cret")["holdings"] if h["ticker"] == "AMD")
 
+    def _quotes(self, **moves):
+        """Quotes at 11 AM New York on 2026-12-01, each moved by the given percent."""
+        stamp = int(news.datetime(2026, 12, 1, 11, 0, tzinfo=news.MARKET_TZ).timestamp())
+        return {ticker: {"timestamp": stamp, "close": 100 * (1 + pct / 100), "previous_close": 100.0} for ticker, pct in moves.items()}
+
+    def _movers(self, quotes, samples=None, now=None, baseline=None):
+        now = now or news.datetime(2026, 12, 1, 11, 0, tzinfo=news.MARKET_TZ)
+        fake_now = mock.Mock(wraps=news.datetime)
+        fake_now.now = lambda tz=None: now.astimezone(tz) if tz else now
+        with mock.patch.object(news, "stored_quotes", return_value=quotes), \
+                mock.patch.object(news, "_market_today", return_value="2026-12-01"), \
+                mock.patch.object(news, "datetime", fake_now), \
+                mock.patch.object(news, "load_price_history_store", return_value={}), \
+                mock.patch.object(news, "latest_session_prices", return_value=samples or {}), \
+                mock.patch.object(news.move_watch, "baseline", return_value=baseline or {"beta": 2.0, "swing_pct": 2.0, "days": 126}):
+            return news.news_movers(x_import_secret="s3cret")
+
+    def _check_move(self, ticker, move_pct, unexplained_pct, at="2026-12-01T15:00:00+00:00"):
+        body = news.IngestRequest.model_validate({"run": "moves", "tickers": {ticker: {"move_check": {"move_pct": move_pct, "unexplained_pct": unexplained_pct, "explanation": "Guidance raised."}}}})
+        with mock.patch.object(news, "_market_today", return_value="2026-12-01"), mock.patch.object(news, "_now", return_value=at):
+            news.ingest_news(body, x_import_secret="s3cret")
+
+    def test_a_move_the_market_explains_is_not_a_mover(self):
+        # Beta 2 and a normal swing of 2%: the day bar is 5% beyond 2x the Nasdaq.
+        result = self._movers(self._quotes(AMD=7.0, NVDA=10.0, ONEQ=3.0, SPY=2.0))
+        self.assertEqual([m["ticker"] for m in result["movers"]], [])
+        result = self._movers(self._quotes(AMD=-6.0, NVDA=10.0, ONEQ=1.0, SPY=1.0))
+        self.assertEqual([(m["ticker"], m["triggers"]) for m in result["movers"]], [("AMD", ["day"]), ("NVDA", ["day"])])
+        amd = result["movers"][0]
+        self.assertEqual((amd["expected_move_pct"], amd["unexplained_pct"], amd["day_bar_pct"]), (2.0, -8.0, 5.0))
+        self.assertEqual(result["market_move_pct"], {"SPY": 1.0, "ONEQ": 1.0})
+
+    def test_a_sudden_move_in_the_last_hour_is_a_mover(self):
+        an_hour_ago = int(news.datetime(2026, 12, 1, 9, 55, tzinfo=news.MARKET_TZ).timestamp())
+        samples = {"AMD": [{"timestamp": an_hour_ago, "close": 100.0}], "ONEQ": [{"timestamp": an_hour_ago, "close": 100.0}]}
+        # Up 3% on the day (under the day bar) but all of it in the last hour, with the market flat.
+        result = self._movers(self._quotes(AMD=3.0, ONEQ=0.0, SPY=0.0), samples=samples)
+        self.assertEqual([(m["ticker"], m["triggers"]) for m in result["movers"]], [("AMD", ["hour"])])
+        self.assertEqual(result["movers"][0]["hour"]["bar_pct"], 2.5)
+
+    def test_a_checked_stock_comes_back_only_when_its_move_grows_a_full_bar(self):
+        self._check_move("AMD", -6.0, -8.0)
+        self.assertEqual(self._movers(self._quotes(AMD=-9.0, ONEQ=1.0, SPY=1.0))["movers"], [])
+        again = self._movers(self._quotes(AMD=-11.5, ONEQ=1.0, SPY=1.0))["movers"]
+        self.assertEqual([(m["ticker"], m["checked_earlier_today"]) for m in again], [("AMD", "Guidance raised.")])
+        check = self.store["news_feed.json"]["tickers"]["AMD"]["move_checks"][-1]
+        self.assertEqual((check["date"], check["unexplained_pct"]), ("2026-12-01", -8.0))
+
+    def test_stored_quotes_pair_todays_last_sample_with_the_previous_close(self):
+        history = {"AMD": [{"date": "2026-11-27", "close": 90.0}, {"date": "2026-11-30", "close": 100.0}, {"date": "2026-12-01", "close": 104.0}]}
+        samples = {"AMD": [{"timestamp": 1, "close": 103.0}, {"timestamp": 2, "close": 105.0}], "NVDA": [{"timestamp": 2, "close": 5.0}]}
+        quotes = news.stored_quotes(["AMD", "NVDA"], "2026-12-01", history, samples)
+        self.assertEqual(quotes, {"AMD": {"timestamp": 2, "close": 105.0, "previous_close": 100.0}})
+
+    def test_a_move_check_is_not_the_regular_run(self):
+        self._check_move("AMD", 7.0, 6.0)
+        self.assertNotIn("last_run_at", self.store["news_feed.json"])
+
+    def test_no_movers_before_the_open_or_without_a_market_quote(self):
+        early = int(news.datetime(2026, 12, 1, 9, 0, tzinfo=news.MARKET_TZ).timestamp())
+        quotes = {t: {"timestamp": early, "close": 80.0, "previous_close": 100.0} for t in ("AMD", "ONEQ", "SPY")}
+        self.assertEqual(self._movers(quotes)["movers"], [])
+        self.assertEqual(self._movers(self._quotes(AMD=-20.0))["movers"], [])
+
     def test_news_for_stocks_no_longer_held_is_hidden(self):
         news.ingest_news(report("https://a"), x_import_secret="s3cret")
         with mock.patch.object(news, "held_tickers", return_value=["NVDA"]):

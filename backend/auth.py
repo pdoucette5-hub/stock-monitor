@@ -130,6 +130,7 @@ PUBLIC_API_PATHS = {
     "/api/news/context",
     "/api/news/ingest",
     "/api/news/what-if",
+    "/api/news/movers",
 }
 
 FULL_ACCESS_ONLY_EXACT_PATHS = {

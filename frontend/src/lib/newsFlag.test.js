@@ -29,3 +29,10 @@ test('only thesis news from the last week counts as material', () => {
   assert.equal(newsFlag({ items: [item('thesis', '2026-11-20T16:00:00Z')] }, null, now), null)
   assert.equal(newsFlag(undefined, null, now), null)
 })
+
+test('an unopened check on a sharp move gets the quieter label', () => {
+  const entry = { items: [], move_checks: [{ checked_at: '2026-12-01T16:00:00Z', move_pct: -7.1 }] }
+  assert.equal(newsFlag(entry, null, now), 'watch')
+  assert.equal(newsFlag(entry, '2026-12-01T17:00:00Z', now), null)
+  assert.equal(newsFlag({ items: [], move_checks: [{ checked_at: '2026-11-27T16:00:00Z' }] }, null, now), null)
+})

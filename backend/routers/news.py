@@ -13,6 +13,10 @@ latest quarter the growth starts from, or the share count. Suggested changes
 are never applied on their own: the News tab shows them with their effect on
 each scenario's 3-year target, and Accept saves them through the same path as
 editing assumptions by hand (so the change log records them).
+
+A second, more frequent task asks GET /api/news/movers for holdings moving
+sharply compared with the market (see backend/move_watch.py), looks for the
+reason, and posts it as a move check.
 """
 
 from __future__ import annotations
@@ -20,13 +24,17 @@ from __future__ import annotations
 import math
 import uuid
 from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 from typing import Any, Literal
 
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
 
+from backend import move_watch
 from backend.config import CASH_TICKERS, NEWS_FEED_FILE, PRICE_IMPORT_SECRET
+from backend.intraday_store import latest_session_prices
 from backend.management_service import build_management_snapshot
+from backend.price_store import load_price_history_store
 from backend.state_store import (
     load_earnings_calendar,
     load_json_file,
@@ -45,6 +53,12 @@ ACTUALS_FIELDS = ("latest_quarter_revenue", "latest_quarter_net_income", "shares
 MAX_ITEMS_PER_TICKER = 60
 MAX_SUGGESTIONS_PER_TICKER = 20
 MAX_EARNINGS_REVIEWS = 8
+MAX_MOVE_CHECKS = 10
+# After a check, the same stock comes back for a sudden move in the last hour
+# only once this long has passed, so one jump is not checked twice.
+RECHECK_HOUR_MOVE_SECONDS = 90 * 60
+MARKET_TZ = ZoneInfo("America/New_York")
+BENCHMARKS = ("SPY", "ONEQ")
 
 
 class NewsItem(BaseModel):
@@ -85,15 +99,30 @@ class EarningsReview(BaseModel):
     notes: str = Field(min_length=1, max_length=3000)
 
 
+class MoveCheck(BaseModel):
+    """Why a holding moved sharply today, from GET /api/news/movers."""
+
+    move_pct: float
+    # The part the market does not explain, as /api/news/movers gave it.
+    unexplained_pct: float | None = None
+    market_move_pct: float | None = None
+    explanation: str = Field(min_length=1, max_length=1500)
+    cause_found: bool = True
+
+
 class TickerReport(BaseModel):
     items: list[NewsItem] = Field(default_factory=list, max_length=50)
     summary: str = Field(default="", max_length=4000)
     suggestion: Suggestion | None = None
     earnings_review: EarningsReview | None = None
+    move_check: MoveCheck | None = None
 
 
 class IngestRequest(BaseModel):
     tickers: dict[str, TickerReport]
+    # A move check covers only the stocks that moved, so it does not count as
+    # the regular check of every holding (last_run_at).
+    run: Literal["full", "moves"] = "full"
 
 
 class WhatIf(BaseModel):
@@ -122,6 +151,39 @@ def _now() -> str:
 
 def _today() -> str:
     return date.today().isoformat()
+
+
+def _market_today() -> str:
+    return datetime.now(MARKET_TZ).date().isoformat()
+
+
+def stored_quotes(tickers: list[str], today: str, history: dict[str, list[dict[str, Any]]], samples: dict[str, list[dict[str, Any]]]) -> dict[str, dict[str, Any]]:
+    """Each ticker's latest sample today (the 15-minute sampler) and its
+    previous close (the daily history), so no quote service is called."""
+    quotes = {}
+    for ticker in tickers:
+        latest = (samples.get(ticker) or [None])[-1]
+        previous = [row for row in history.get(ticker, []) if row["date"] < today]
+        if latest and previous:
+            quotes[ticker] = {"timestamp": latest["timestamp"], "close": latest["close"], "previous_close": previous[-1]["close"]}
+    return quotes
+
+
+def _session_move(quote: dict[str, Any] | None, today: str) -> float | None:
+    """Percent change from the previous close, for a trade in today's session."""
+    if not quote:
+        return None
+    try:
+        traded = datetime.fromtimestamp(int(quote["timestamp"]), tz=MARKET_TZ)
+        close = float(quote["close"])
+        previous = float(quote.get("previous_close") or 0)
+    except (KeyError, TypeError, ValueError):
+        return None
+    if traded.date().isoformat() != today or (traded.hour, traded.minute) < (9, 30):
+        return None  # before the open, or the quote is from an earlier day
+    if close <= 0 or previous <= 0:
+        return None
+    return (close / previous - 1) * 100
 
 
 def load_news_feed() -> dict[str, Any]:
@@ -244,6 +306,70 @@ def news_context(x_import_secret: str | None = Header(default=None)) -> dict[str
     return {"last_run_at": feed.get("last_run_at"), "today": today, "holdings": holdings}
 
 
+def _checked_ago(check: dict[str, Any], now: datetime) -> float:
+    try:
+        return (now - datetime.fromisoformat(check["checked_at"])).total_seconds()
+    except (KeyError, TypeError, ValueError):
+        return float("inf")
+
+
+@router.get("/api/news/movers")
+def news_movers(x_import_secret: str | None = Header(default=None)) -> dict[str, Any]:
+    """Holdings moving sharply compared with the market, not yet explained.
+
+    The part of the move the Nasdaq does not explain (given the stock's beta)
+    must be unusually large for that stock, today so far or in the last hour
+    (backend/move_watch.py). After a check, the stock comes back today only if
+    its unexplained move grows by another full bar, or for a new sudden move
+    in the last hour at least 90 minutes after the check.
+    """
+    _check_secret(x_import_secret)
+    today = _market_today()
+    now = datetime.now(timezone.utc)
+    feed = load_news_feed()
+    held = held_tickers()
+    history = load_price_history_store()
+    samples = latest_session_prices([*held, *BENCHMARKS])
+    quotes = stored_quotes([*held, *BENCHMARKS], today, history, samples)
+    market_moves = {ticker: _session_move(quotes.get(ticker), today) for ticker in BENCHMARKS}
+    market_move = market_moves.get(move_watch.MARKET)
+    result = {
+        "today": today,
+        "market_move_pct": {ticker: None if move is None else round(move, 2) for ticker, move in market_moves.items()},
+        "movers": [],
+    }
+    if market_move is None:
+        return result  # market closed, or no Nasdaq quote to compare with
+    now_ts = int(now.timestamp())
+    market_hour = move_watch.pct(quotes[move_watch.MARKET]["close"], move_watch.price_an_hour_ago(samples.get(move_watch.MARKET, []), now_ts, today))
+    for ticker in held:
+        move = _session_move(quotes.get(ticker), today)
+        if move is None:
+            continue
+        base = move_watch.baseline(history.get(ticker, []), history.get(move_watch.MARKET, []), today)
+        hour = move_watch.pct(quotes[ticker]["close"], move_watch.price_an_hour_ago(samples.get(ticker, []), now_ts, today))
+        assessed = move_watch.assess(move_pct=move, market_move_pct=market_move, hour_move_pct=hour, market_hour_move_pct=market_hour, base=base)
+        if not assessed["triggers"]:
+            continue
+        entry = feed["tickers"].get(ticker) or {}
+        last = (entry.get("move_checks") or [None])[-1]
+        if last and last.get("date") == today:
+            grew = abs(assessed["unexplained_pct"] - float(last.get("unexplained_pct") or 0)) >= assessed["day_bar_pct"]
+            new_jump = "hour" in assessed["triggers"] and _checked_ago(last, now) >= RECHECK_HOUR_MOVE_SECONDS
+            if not (grew or new_jump):
+                continue
+        result["movers"].append({
+            "ticker": ticker,
+            **assessed,
+            "price": quotes[ticker]["close"],
+            "previous_close": quotes[ticker].get("previous_close"),
+            "checked_earlier_today": last.get("explanation") if last and last.get("date") == today else None,
+            "last_summary": entry.get("summary", ""),
+            "covered_urls": [item["url"] for item in entry.get("items", [])],
+        })
+    return result
+
+
 @router.post("/api/news/what-if")
 def news_what_if(body: WhatIfRequest, x_import_secret: str | None = Header(default=None)) -> dict[str, Any]:
     """Each scenario's 3-year target with candidate changes, using the app's math."""
@@ -287,6 +413,13 @@ def ingest_news(body: IngestRequest, x_import_secret: str | None = Header(defaul
         if report.summary:
             entry["summary"] = report.summary
             entry["summary_at"] = now
+        if report.move_check:
+            check = {
+                **report.move_check.model_dump(),
+                "date": _market_today(),
+                "checked_at": now,
+            }
+            entry["move_checks"] = (entry.get("move_checks") or [])[-(MAX_MOVE_CHECKS - 1):] + [check]
         if report.earnings_review:
             review = {**report.earnings_review.model_dump(), "written_at": now}
             entry["earnings_reviews"] = (entry.get("earnings_reviews") or [])[-(MAX_EARNINGS_REVIEWS - 1):] + [review]
@@ -341,7 +474,8 @@ def ingest_news(body: IngestRequest, x_import_secret: str | None = Header(defaul
                 entry["known_earnings_date"] = str(upcoming)[:10]
     except Exception as exc:
         print(f"News earnings bookkeeping skipped: {exc}")
-    feed["last_run_at"] = now
+    if body.run == "full":
+        feed["last_run_at"] = now
     save_json_file(NEWS_FEED_FILE, feed)
     return {"status": "ok", "items_added": added, "suggestions_added": suggestions}
 
