@@ -38,19 +38,38 @@ class OnlineProjectionTests(unittest.TestCase):
         self.assertEqual(result["periods"][1], "FY Dec 2028 vs FY Dec 2027")
         self.assertEqual(result["revenue_growth"], [None, None, None])
 
-    def test_a_one_off_quarter_counts_at_its_consensus(self):
-        quarters = [quarter("PreviousQuarter", "Dec 2025", 1.0, 1.0), quarter("PreviousQuarter", "Mar 2026", 1.0, 4.0),
-                    quarter("PreviousQuarter", "Jun 2026", 1.0, 1.2), quarter("PreviousQuarter", "Sep 2026", 1.0, 0.8)]
-        quarters += [quarter("UpcomingQuarter", p, 1.2) for p in ("Dec 2026", "Mar 2027", "Jun 2027", "Sep 2027")]
+    def test_year_one_starts_from_the_latest_quarter_times_four(self):
+        quarters = [quarter("PreviousQuarter", "Jun 2026", 0.8, 0.8), quarter("PreviousQuarter", "Sep 2026", 1.0, 1.0)]
+        quarters += [quarter("UpcomingQuarter", p, 1.5) for p in ("Dec 2026", "Mar 2027", "Jun 2027", "Sep 2027")]
         result = online_projection_from_nasdaq(quarters, YEARS)
-        self.assertAlmostEqual(result["trailing_eps"], 4.0)
-        self.assertAlmostEqual(result["earnings_growth"][0], 20.0)
-        self.assertEqual(result["one_off_quarters"], ["Mar 2026: reported 4 vs consensus 1"])
+        self.assertEqual(result["run_rate_eps"], 4.0)
+        self.assertAlmostEqual(result["earnings_growth"][0], 50.0)
+        self.assertEqual(result["periods"][0], "Next 4 quarters vs latest quarter (Sep 2026) x 4")
+
+    def test_a_surprise_analysts_did_not_follow_counts_at_its_consensus(self):
+        # Reported 4.0 against 1.0 expected, and the next quarter is expected back at 1.1.
+        quarters = [quarter("PreviousQuarter", "Sep 2026", 1.0, 4.0), quarter("UpcomingQuarter", "Dec 2026", 1.1)]
+        quarters += [quarter("UpcomingQuarter", p, 1.2) for p in ("Mar 2027", "Jun 2027", "Sep 2027")]
+        result = online_projection_from_nasdaq(quarters, YEARS)
+        self.assertEqual(result["run_rate_eps"], 4.0)
+        self.assertEqual(len(result["one_off_quarters"]), 1)
+
+    def test_a_surprise_analysts_followed_is_real(self):
+        # A newly profitable company: reported 0.35 against 0.10, next quarter expected at 0.31.
+        quarters = [quarter("PreviousQuarter", "Dec 2025", 0.0, 0.0), quarter("PreviousQuarter", "Mar 2026", 0.0, 0.0),
+                    quarter("PreviousQuarter", "Jun 2026", -0.26, -0.09), quarter("PreviousQuarter", "Sep 2026", 0.1, 0.35)]
+        quarters += [quarter("UpcomingQuarter", p, eps) for p, eps in (("Dec 2026", 0.31), ("Mar 2027", 0.67), ("Jun 2027", 0.82), ("Sep 2027", 0.98))]
+        result = online_projection_from_nasdaq(quarters, YEARS)
+        self.assertEqual(result["one_off_quarters"], [])
+        self.assertAlmostEqual(result["run_rate_eps"], 1.4)
+        self.assertAlmostEqual(result["earnings_growth"][0], (2.78 / 1.4 - 1) * 100)
 
     def test_growth_from_a_loss_or_near_zero_is_left_out(self):
         losses = [quarter("PreviousQuarter", p, -0.1, -0.1) for p in ("Dec 2025", "Mar 2026", "Jun 2026", "Sep 2026")]
         upcoming = [quarter("UpcomingQuarter", p, 0.2) for p in ("Dec 2026", "Mar 2027", "Jun 2027", "Sep 2027")]
-        self.assertIsNone(online_projection_from_nasdaq(losses + upcoming, YEARS)["earnings_growth"][0])
+        loss = online_projection_from_nasdaq(losses + upcoming, YEARS)
+        self.assertIsNone(loss["earnings_growth"][0])
+        self.assertIn("was a loss", loss["scenarios"]["base"]["notes"][0])
         tiny = [quarter("PreviousQuarter", p, 0.01, 0.01) for p in ("Dec 2025", "Mar 2026", "Jun 2026", "Sep 2026")]
         self.assertIsNone(online_projection_from_nasdaq(tiny + upcoming, YEARS)["earnings_growth"][0])
 

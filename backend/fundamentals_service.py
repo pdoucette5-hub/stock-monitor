@@ -148,8 +148,9 @@ def _growth_pct(later: float | None, earlier: float | None) -> float | None:
     return (later / earlier - 1.0) * 100.0
 
 
-# A reported quarter this far from its consensus is treated as a one-off
-# (e.g. an investment gain): the starting point uses the consensus instead.
+# A reported quarter this far from its consensus, which analysts did not
+# follow into the next quarter, is treated as a one-off (e.g. an investment
+# gain): the starting point uses the consensus instead.
 ONE_OFF_SURPRISE = 0.5
 
 
@@ -166,28 +167,51 @@ def online_projection_from_nasdaq(quarters: list[dict[str, Any]], years: list[di
     """Analyst EPS growth, on the same adjusted basis throughout, for the
     lowest estimate (bear), the consensus average (base) and the highest (bull).
 
-    Y1: twelve months ahead against the last four reported quarters, the
-    analysts' version of the forecast's year 1 (which grows from the latest
-    quarter). For the consensus that is the next four quarters' estimates; the
-    low and high scale it by where they sit against the consensus for the next
-    full fiscal year. Y2: the step between the next two fiscal years that are
+    Y1: twelve months ahead against the latest reported quarter x 4, the same
+    starting point as the forecast's year 1, so the two compare directly. For
+    the consensus that is the next four quarters' estimates; the low and high
+    scale it by where they sit against the consensus for the next full fiscal
+    year. Y2: the step between the next two fiscal years that are
     wholly forecast (the current year already includes reported quarters).
     Each scenario is a path of EPS levels, so its year-2 EPS is that year's
     lowest (or highest) estimate. Nasdaq has no revenue estimates.
     """
-    previous = [row for row in quarters if row.get("type") == "PreviousQuarter"][-4:]
+    def has_data(row: dict[str, Any]) -> bool:
+        # Nasdaq lists quarters before a company was public as 0 and 0.
+        return bool(_parse_compact_number(row.get("earnings")) or _parse_compact_number(row.get("consensus")))
+
+    previous = [row for row in quarters if row.get("type") == "PreviousQuarter" and has_data(row)]
     upcoming = [_parse_compact_number(row.get("consensus")) for row in quarters if row.get("type") == "UpcomingQuarter"][:4]
-    base: list[float | None] = []
-    one_offs: list[str] = []
-    for row in previous:
-        actual = _parse_compact_number(row.get("earnings"))
-        expected = _parse_compact_number(row.get("consensus"))
-        if actual is not None and expected and expected > 0 and abs(actual / expected - 1.0) > ONE_OFF_SURPRISE:
-            one_offs.append(f"{row.get('period')}: reported {actual:g} vs consensus {expected:g}")
-            actual = expected
-        base.append(actual)
-    trailing = sum(base) if len(base) == 4 and None not in base else None
     forward = sum(upcoming) if len(upcoming) == 4 and None not in upcoming else None
+    one_offs: list[str] = []
+    latest_eps = None
+    latest_period = None
+    if previous:
+        latest = previous[-1]
+        latest_period = latest.get("period")
+        latest_eps = _parse_compact_number(latest.get("earnings"))
+        expected = _parse_compact_number(latest.get("consensus"))
+        following = upcoming[0] if upcoming else None
+        if (
+            latest_eps is not None and expected and expected > 0
+            and abs(latest_eps / expected - 1.0) > ONE_OFF_SURPRISE
+            and following is not None
+            and abs(following - expected) < abs(following - latest_eps)
+        ):
+            # Analysts expect the next quarter back near the old level.
+            one_offs.append(f"{latest_period}: reported {latest_eps:g} vs consensus {expected:g}, next quarter expected at {following:g}")
+            latest_eps = expected
+    run_rate = latest_eps * 4 if latest_eps is not None else None
+    if run_rate is None:
+        y1_note = "no reported quarter to start from"
+    elif forward is None:
+        y1_note = "no consensus for the next four quarters"
+    elif run_rate <= 0:
+        y1_note = f"the latest quarter was a loss (EPS {latest_eps:g}), so growth from it means nothing; next 4 quarters ${forward:.2f}"
+    elif forward / run_rate > 10:
+        y1_note = f"next 4 quarters ${forward:.2f} vs latest quarter x 4 ${run_rate:.2f} is more than 10x, so the percentage means nothing"
+    else:
+        y1_note = None
     rows = years[:3]
     counts = [_parse_compact_number(row.get("noOfEstimates")) for row in rows]
     # The next two fiscal years wholly forecast: Nasdaq's second and third rows.
@@ -224,13 +248,15 @@ def online_projection_from_nasdaq(quarters: list[dict[str, Any]], years: list[di
             consensus_first = level(next_years[0], "base")
             if ok_first and forward is not None and first is not None and consensus_first and consensus_first > 0:
                 level_y1 = forward * first / consensus_first
-                y1 = _growth_pct(level_y1, trailing)
+                y1 = _growth_pct(level_y1, run_rate)
             if ok_first and ok_second:
                 level_y2 = second
                 y2 = _growth_pct(second, first)
         elif scenario == "base":
             level_y1 = forward
-            y1 = _growth_pct(forward, trailing)
+            y1 = _growth_pct(forward, run_rate)
+        if y1 is None and y1_note:
+            notes = [f"Y1: {y1_note}", *notes]
         scenarios[scenario] = {
             "earnings_growth": [y1, y2, None],
             "eps_levels": [None if level_y1 is None else round(level_y1, 4), None if level_y2 is None else round(level_y2, 4), None],
@@ -243,11 +269,11 @@ def online_projection_from_nasdaq(quarters: list[dict[str, Any]], years: list[di
         "revenue_growth": [None, None, None],
         "scenarios": scenarios,
         "periods": [
-            "Next 4 quarters vs last 4" if forward is not None and trailing is not None else None,
+            f"Next 4 quarters vs latest quarter ({latest_period}) x 4" if latest_period else None,
             f"FY {annual[2][0]} vs FY {annual[1][0]}" if next_years else None,
             None,
         ],
-        "trailing_eps": None if trailing is None else round(trailing, 4),
+        "run_rate_eps": None if run_rate is None else round(run_rate, 4),
         "forward_eps": None if forward is None else round(forward, 4),
         "one_off_quarters": one_offs,
         "min_analysts_for_range": MIN_ANALYSTS_FOR_RANGE,

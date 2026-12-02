@@ -206,6 +206,7 @@ function buildOnlineProjection(reported) {
     earningsGrowth: getProjectionMetric(projection, 'earnings_growth'),
     periods: Array.isArray(projection.periods) ? projection.periods : [],
     scenarios: projection.scenarios && typeof projection.scenarios === 'object' ? projection.scenarios : null,
+    runRateEps: projection.run_rate_eps ?? null,
     oneOffQuarters: Array.isArray(projection.one_off_quarters) ? projection.one_off_quarters : [],
   }
 }
@@ -1486,6 +1487,7 @@ function ScenarioBlock({ scenarioKey, title, headerClass, values, onlineProjecti
   // the consensus, so bear and bull wait for the next refresh.
   const scenarioProjection = onlineProjection?.scenarios?.[scenarioKey]
   const earningsGrowth = scenarioProjection?.earnings_growth ?? (scenarioKey === 'base' ? onlineProjection?.earningsGrowth : null)
+  const yearOneEps = scenarioProjection?.eps_levels?.[0]
   const yearTwoEps = scenarioProjection?.eps_levels?.[1]
   const rangeLabel = { bear: 'Lowest analyst estimate', base: 'Analyst consensus (average)', bull: 'Highest analyst estimate' }[scenarioKey]
 
@@ -1595,8 +1597,9 @@ function ScenarioBlock({ scenarioKey, title, headerClass, values, onlineProjecti
             {hasProjection ? <>
               <div>{rangeLabel || 'Analyst consensus'} EPS, as of {formatDate(projectionAsOf)}.</div>
               {onlineProjection.periods?.map((period, idx) => period && <div key={idx}>Y{idx + 1}: {period}</div>)}
+              {yearOneEps != null && onlineProjection.runRateEps != null && <div>Y1 goes from EPS ${Number(onlineProjection.runRateEps).toFixed(2)} (latest quarter x 4) to ${Number(yearOneEps).toFixed(2)}.</div>}
               {yearTwoEps != null && onlineProjection.periods?.[1] && <div>Y2 ends at EPS ${Number(yearTwoEps).toFixed(2)} ({onlineProjection.periods[1].split(' vs ')[0]}).</div>}
-              {scenarioProjection?.notes?.map((note) => <div key={note}>Left out: {note}.</div>)}
+              {scenarioProjection?.notes?.map((note) => <div key={note}>Blank: {note}.</div>)}
               {!scenarioProjection && scenarioKey !== 'base' && <div>Refresh online data to see the analyst range.</div>}
               {onlineProjection.oneOffQuarters?.length > 0 && <div>One-off quarters counted at consensus: {onlineProjection.oneOffQuarters.join('; ')}</div>}
             </> : onlineProjectionError ? `No online projection: ${onlineProjectionError}` : 'No online projection has been saved for this ticker yet.'}
