@@ -17,13 +17,23 @@ editing assumptions by hand (so the change log records them).
 A second, more frequent task asks GET /api/news/movers for holdings moving
 sharply compared with the market (see backend/move_watch.py), looks for the
 reason, and posts it as a move check.
+
+So the feed stays short and current (tidy()):
+- noise is not kept as a story, only its link, so it is not reported again;
+- "watch" stories show for 30 days, then move to the archive;
+- "thesis" stories show until they are dealt with: a suggestion made after
+  them is accepted or dismissed, or an earnings review is written after them
+  (or after 120 days at most);
+- the archive keeps a year of stories;
+- what lasts is kept as a short summary, up to 8 key facts, and one recap
+  paragraph per quarter, written with each earnings review.
 """
 
 from __future__ import annotations
 
 import math
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from typing import Any, Literal
 
@@ -54,6 +64,16 @@ MAX_ITEMS_PER_TICKER = 60
 MAX_SUGGESTIONS_PER_TICKER = 20
 MAX_EARNINGS_REVIEWS = 8
 MAX_MOVE_CHECKS = 10
+MAX_KEY_FACTS = 8
+MAX_QUARTER_RECAPS = 12
+MAX_SEEN_URLS = 400
+MAX_ARCHIVED_ITEMS = 200
+WATCH_SHOWN_DAYS = 30
+THESIS_SHOWN_MAX_DAYS = 120
+ARCHIVE_DAYS = 365
+# The context lists stories that leave the panel within this many days, so the
+# task can move anything lasting into the key facts first.
+AGING_OUT_NOTICE_DAYS = 7
 # After a check, the same stock comes back for a sudden move in the last hour
 # only once this long has passed, so one jump is not checked twice.
 RECHECK_HOUR_MOVE_SECONDS = 90 * 60
@@ -97,6 +117,10 @@ class EarningsReview(BaseModel):
     for_date: str = Field(min_length=10, max_length=10)
     verdict: Literal["holds", "change_suggested"]
     notes: str = Field(min_length=1, max_length=3000)
+    # One paragraph on the quarter that just ended, from its stories, so they
+    # can be archived (e.g. quarter "Q3 2026").
+    quarter: str = Field(default="", max_length=20)
+    quarter_recap: str = Field(default="", max_length=1500)
 
 
 class MoveCheck(BaseModel):
@@ -112,7 +136,9 @@ class MoveCheck(BaseModel):
 
 class TickerReport(BaseModel):
     items: list[NewsItem] = Field(default_factory=list, max_length=50)
-    summary: str = Field(default="", max_length=4000)
+    summary: str = Field(default="", max_length=1000)
+    # The full list of lasting facts; replaces the stored list when given.
+    key_facts: list[str] | None = Field(default=None, max_length=MAX_KEY_FACTS)
     suggestion: Suggestion | None = None
     earnings_review: EarningsReview | None = None
     move_check: MoveCheck | None = None
@@ -268,6 +294,92 @@ def what_if_impact(ticker: str, raw: dict[str, Any], changes: dict[str, Any], ac
     return _impact(before, after)
 
 
+def _parse(value: Any) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def covered_urls(entry: dict[str, Any]) -> list[str]:
+    """Links already handled: shown, archived, or seen as noise."""
+    urls = [item["url"] for item in entry.get("items", [])]
+    urls += [item["url"] for item in entry.get("archive", [])]
+    urls += entry.get("seen_urls", [])
+    return list(dict.fromkeys(urls))
+
+
+def _remember_seen(entry: dict[str, Any], urls: list[str]) -> None:
+    seen = [url for url in entry.get("seen_urls", []) if url not in urls] + urls
+    entry["seen_urls"] = seen[-MAX_SEEN_URLS:]
+
+
+def _thesis_dealt_with(item: dict[str, Any], entry: dict[str, Any]) -> bool:
+    found = _parse(item.get("found_at"))
+    if found is None:
+        return True
+    suggestions = entry.get("suggestions", [])
+    if any(s.get("status") == "pending" for s in suggestions):
+        return False
+    if any(s.get("status") in ("accepted", "dismissed") and (_parse(s.get("created_at")) or found) >= found for s in suggestions):
+        return True
+    return any((_parse(r.get("written_at")) or found) > found for r in entry.get("earnings_reviews", []))
+
+
+def _leaves_on(item: dict[str, Any], entry: dict[str, Any]) -> datetime | None:
+    """When a story leaves the panel by age (None: noise, or no date)."""
+    found = _parse(item.get("found_at"))
+    if found is None:
+        return None
+    if item.get("impact") == "watch":
+        return found + timedelta(days=WATCH_SHOWN_DAYS)
+    if item.get("impact") == "thesis":
+        return found + timedelta(days=THESIS_SHOWN_MAX_DAYS)
+    return None
+
+
+def tidy(entry: dict[str, Any], now: datetime) -> None:
+    """Move old or dealt-with stories to the archive, keep only noise links,
+    and drop archived stories after a year."""
+    shown, archived, noise = [], [], []
+    for item in entry.get("items", []):
+        leaves = _leaves_on(item, entry)
+        if item.get("impact") == "noise":
+            noise.append(item["url"])
+        elif (
+            (leaves is not None and leaves <= now)
+            or item.get("recapped")
+            or (item.get("impact") == "thesis" and _thesis_dealt_with(item, entry))
+        ):
+            archived.append({**item, "archived_at": now.isoformat(timespec="seconds")})
+        else:
+            shown.append(item)
+    entry["items"] = shown
+    if noise:
+        _remember_seen(entry, noise)
+    if archived or entry.get("archive"):
+        cutoff = now - timedelta(days=ARCHIVE_DAYS)
+        archive = [item for item in entry.get("archive", []) + archived if (_parse(item.get("found_at")) or now) > cutoff]
+        dropped = [item["url"] for item in entry.get("archive", []) + archived if item not in archive]
+        archive = sorted(archive, key=lambda item: item.get("published_at") or item.get("found_at") or "")
+        dropped += [item["url"] for item in archive[:-MAX_ARCHIVED_ITEMS]]
+        entry["archive"] = archive[-MAX_ARCHIVED_ITEMS:]
+        if dropped:
+            _remember_seen(entry, dropped)
+
+
+def aging_out(entry: dict[str, Any], now: datetime) -> list[dict[str, Any]]:
+    """Stories that leave the panel by age within the notice period."""
+    soon = now + timedelta(days=AGING_OUT_NOTICE_DAYS)
+    result = []
+    for item in entry.get("items", []):
+        leaves = _leaves_on(item, entry)
+        if leaves is not None and leaves <= soon:
+            result.append({"headline": item["headline"], "url": item["url"], "impact": item["impact"], "summary": item.get("summary", ""), "leaves_on": leaves.date().isoformat()})
+    return result
+
+
 def _earnings_due(entry: dict[str, Any], today: str) -> str | None:
     """An earnings date that has passed and has not been reviewed yet."""
     known = entry.get("known_earnings_date")
@@ -290,6 +402,7 @@ def news_context(x_import_secret: str | None = Header(default=None)) -> dict[str
         print(f"News context forecast unavailable: {exc}")
         numbers = {}
     today = _today()
+    now = datetime.now(timezone.utc)
     holdings = []
     for ticker in tickers:
         entry = feed["tickers"].get(ticker, {})
@@ -300,8 +413,11 @@ def news_context(x_import_secret: str | None = Header(default=None)) -> dict[str
             "actuals_from_filings": _uses_reported_actuals(scenarios.get(ticker)),
             "next_earnings_date": (earnings.get(ticker) or {}).get("next_earnings_date"),
             "earnings_review_due": _earnings_due(entry, today),
-            "covered_urls": [item["url"] for item in entry.get("items", [])],
+            "covered_urls": covered_urls(entry),
             "last_summary": entry.get("summary", ""),
+            "key_facts": entry.get("key_facts", []),
+            "recent_quarter_recaps": entry.get("quarter_recaps", [])[-2:],
+            "aging_out": aging_out(entry, now),
         })
     return {"last_run_at": feed.get("last_run_at"), "today": today, "holdings": holdings}
 
@@ -365,7 +481,7 @@ def news_movers(x_import_secret: str | None = Header(default=None)) -> dict[str,
             "previous_close": quotes[ticker].get("previous_close"),
             "checked_earlier_today": last.get("explanation") if last and last.get("date") == today else None,
             "last_summary": entry.get("summary", ""),
-            "covered_urls": [item["url"] for item in entry.get("items", [])],
+            "covered_urls": covered_urls(entry),
         })
     return result
 
@@ -402,17 +518,27 @@ def ingest_news(body: IngestRequest, x_import_secret: str | None = Header(defaul
             continue
         entry = feed["tickers"].setdefault(ticker, {"items": [], "suggestions": []})
         entry.setdefault("suggestions", [])
-        known = {item["url"] for item in entry["items"]}
+        known = set(covered_urls(entry))
         for item in report.items:
             if item.url in known:
                 continue
             known.add(item.url)
+            if item.impact == "noise":
+                _remember_seen(entry, [item.url])
+                continue
             entry["items"].append({**item.model_dump(), "id": uuid.uuid4().hex[:12], "found_at": now})
             added += 1
-        entry["items"] = sorted(entry["items"], key=lambda item: item.get("published_at") or item["found_at"])[-MAX_ITEMS_PER_TICKER:]
+        entry["items"] = sorted(entry["items"], key=lambda item: item.get("published_at") or item["found_at"])
+        if len(entry["items"]) > MAX_ITEMS_PER_TICKER:
+            overflow = entry["items"][:-MAX_ITEMS_PER_TICKER]
+            entry["items"] = entry["items"][-MAX_ITEMS_PER_TICKER:]
+            entry["archive"] = entry.get("archive", []) + [{**item, "archived_at": now} for item in overflow]
         if report.summary:
             entry["summary"] = report.summary
             entry["summary_at"] = now
+        if report.key_facts is not None:
+            entry["key_facts"] = [fact.strip()[:300] for fact in report.key_facts if fact.strip()][:MAX_KEY_FACTS]
+            entry["key_facts_at"] = now
         if report.move_check:
             check = {
                 **report.move_check.model_dump(),
@@ -424,6 +550,14 @@ def ingest_news(body: IngestRequest, x_import_secret: str | None = Header(defaul
             review = {**report.earnings_review.model_dump(), "written_at": now}
             entry["earnings_reviews"] = (entry.get("earnings_reviews") or [])[-(MAX_EARNINGS_REVIEWS - 1):] + [review]
             entry["earnings_reviewed_for"] = review["for_date"]
+            if report.earnings_review.quarter_recap:
+                recap = {"quarter": report.earnings_review.quarter or review["for_date"], "for_date": review["for_date"], "text": report.earnings_review.quarter_recap, "written_at": now}
+                recaps = [r for r in entry.get("quarter_recaps", []) if r.get("for_date") != recap["for_date"]]
+                entry["quarter_recaps"] = (recaps + [recap])[-MAX_QUARTER_RECAPS:]
+                # The recap covers the quarter's watch stories: archive them.
+                for item in entry["items"]:
+                    if item.get("impact") == "watch" and (item.get("found_at") or "") < now:
+                        item["recapped"] = True
         suggestion = report.suggestion
         if suggestion and (suggestion.changes or suggestion.actuals):
             raw = scenarios.get(ticker) or {}
@@ -476,6 +610,9 @@ def ingest_news(body: IngestRequest, x_import_secret: str | None = Header(defaul
         print(f"News earnings bookkeeping skipped: {exc}")
     if body.run == "full":
         feed["last_run_at"] = now
+    tidy_time = _parse(now) or datetime.now(timezone.utc)
+    for entry in feed["tickers"].values():
+        tidy(entry, tidy_time)
     save_json_file(NEWS_FEED_FILE, feed)
     return {"status": "ok", "items_added": added, "suggestions_added": suggestions}
 
@@ -486,7 +623,11 @@ def get_news() -> dict[str, Any]:
     held = set(held_tickers())
     return {
         "last_run_at": feed.get("last_run_at"),
-        "tickers": {ticker: entry for ticker, entry in feed["tickers"].items() if ticker in held},
+        # The noise links are only for the task's de-duplication.
+        "tickers": {
+            ticker: {key: value for key, value in entry.items() if key != "seen_urls"}
+            for ticker, entry in feed["tickers"].items() if ticker in held
+        },
     }
 
 
@@ -513,5 +654,6 @@ def answer_suggestion(ticker: str, suggestion_id: str, body: SuggestionAction) -
     else:
         suggestion["status"] = "dismissed"
     suggestion["answered_at"] = _now()
+    tidy(entry, _parse(suggestion["answered_at"]) or datetime.now(timezone.utc))
     save_json_file(NEWS_FEED_FILE, feed)
     return {"status": "ok", "suggestion": suggestion}

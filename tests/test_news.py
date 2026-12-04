@@ -217,6 +217,75 @@ class NewsTests(unittest.TestCase):
         with mock.patch.object(news, "held_tickers", return_value=["NVDA"]):
             self.assertEqual(news.get_news()["tickers"], {})
 
+    def _ingest_at(self, at, tickers, run="full"):
+        body = news.IngestRequest.model_validate({"run": run, "tickers": tickers})
+        with mock.patch.object(news, "_now", return_value=at):
+            return news.ingest_news(body, x_import_secret="s3cret")
+
+    def _amd(self):
+        return self.store["news_feed.json"]["tickers"]["AMD"]
+
+    def test_noise_keeps_only_its_link(self):
+        self._ingest_at("2026-12-01T15:00:00+00:00", {"AMD": {"items": [
+            {"headline": "5 stocks to buy", "url": "https://noise", "impact": "noise"},
+            {"headline": "New chip", "url": "https://watch", "impact": "watch"}]}})
+        self.assertEqual([item["url"] for item in self._amd()["items"]], ["https://watch"])
+        self.assertIn("https://noise", self._amd_context()["covered_urls"])
+        self.assertNotIn("seen_urls", news.get_news()["tickers"]["AMD"])
+        again = self._ingest_at("2026-12-02T15:00:00+00:00", {"AMD": {"items": [{"headline": "5 stocks to buy", "url": "https://noise", "impact": "watch"}]}})
+        self.assertEqual(again["items_added"], 0)
+
+    def test_watch_stories_are_archived_after_30_days(self):
+        self._ingest_at("2026-11-01T15:00:00+00:00", {"AMD": {"items": [{"headline": "Old", "url": "https://old", "impact": "watch"}]}})
+        self._ingest_at("2026-11-25T15:00:00+00:00", {"AMD": {"items": [{"headline": "New", "url": "https://new", "impact": "watch"}]}})
+        with mock.patch.object(news, "datetime", mock.Mock(wraps=news.datetime, now=lambda tz=None: news.datetime(2026, 11, 26, 15, tzinfo=news.timezone.utc))):
+            soon = self._amd_context()["aging_out"]
+        self.assertEqual([item["url"] for item in soon], ["https://old"])
+        self._ingest_at("2026-12-02T15:00:00+00:00", {})
+        self.assertEqual([item["url"] for item in self._amd()["items"]], ["https://new"])
+        self.assertEqual([item["url"] for item in self._amd()["archive"]], ["https://old"])
+        self.assertIn("https://old", self._amd_context()["covered_urls"])
+
+    def test_thesis_stays_until_its_suggestion_is_answered(self):
+        cut = {"reason": "Guidance cut", "changes": {"base": {"net_income_growth_rates": [15, 14, 13]}}}
+        self._ingest_at("2026-11-01T15:00:00+00:00", {"AMD": {"items": [{"headline": "Guidance cut", "url": "https://cut", "impact": "thesis"}], "suggestion": cut}})
+        self._ingest_at("2026-12-20T15:00:00+00:00", {})
+        self.assertEqual([item["url"] for item in self._amd()["items"]], ["https://cut"])  # still pending after 49 days
+        suggestion = self._amd()["suggestions"][-1]
+        with mock.patch.object(news, "_now", return_value="2026-12-21T15:00:00+00:00"):
+            news.answer_suggestion("AMD", suggestion["id"], news.SuggestionAction(action="dismiss"))
+        self.assertEqual(self._amd()["items"], [])
+        self.assertEqual([item["url"] for item in self._amd()["archive"]], ["https://cut"])
+
+    def test_thesis_without_a_suggestion_waits_for_the_earnings_review(self):
+        self._ingest_at("2026-11-01T15:00:00+00:00", {"AMD": {"items": [{"headline": "Merger talks", "url": "https://deal", "impact": "thesis"}]}})
+        self._ingest_at("2026-12-20T15:00:00+00:00", {})
+        self.assertEqual(len(self._amd()["items"]), 1)
+        self._ingest_at("2027-02-04T15:00:00+00:00", {"AMD": {"earnings_review": {"for_date": "2027-02-03", "verdict": "holds", "notes": "In line."}}})
+        self.assertEqual(self._amd()["items"], [])
+
+    def test_quarter_recap_archives_the_quarters_watch_stories(self):
+        self._ingest_at("2027-01-20T15:00:00+00:00", {"AMD": {"items": [{"headline": "Launch", "url": "https://launch", "impact": "watch"}]}})
+        review = {"for_date": "2027-02-03", "verdict": "holds", "notes": "In line.", "quarter": "Q4 2026", "quarter_recap": "A quiet quarter: one launch."}
+        self._ingest_at("2027-02-04T15:00:00+00:00", {"AMD": {"earnings_review": review, "items": [{"headline": "Results", "url": "https://results", "impact": "watch"}]}})
+        self.assertEqual([item["url"] for item in self._amd()["items"]], ["https://results"])
+        self.assertEqual([item["url"] for item in self._amd()["archive"]], ["https://launch"])
+        self.assertEqual(self._amd()["quarter_recaps"][-1]["quarter"], "Q4 2026")
+        self.assertEqual(self._amd_context()["recent_quarter_recaps"][-1]["text"], "A quiet quarter: one launch.")
+
+    def test_key_facts_replace_the_list_only_when_given(self):
+        self._ingest_at("2026-12-01T15:00:00+00:00", {"AMD": {"key_facts": ["MI400 ships in 2027", " "]}})
+        self._ingest_at("2026-12-02T15:00:00+00:00", {"AMD": {"summary": "Still on track."}})
+        self.assertEqual(self._amd_context()["key_facts"], ["MI400 ships in 2027"])
+
+    def test_archive_keeps_a_year(self):
+        self._ingest_at("2025-11-01T15:00:00+00:00", {"AMD": {"items": [{"headline": "Old", "url": "https://old", "impact": "watch"}]}})
+        self._ingest_at("2025-12-15T15:00:00+00:00", {})
+        self.assertEqual(len(self._amd()["archive"]), 1)
+        self._ingest_at("2026-11-02T15:00:00+00:00", {})
+        self.assertEqual(self._amd()["archive"], [])
+        self.assertIn("https://old", self._amd_context()["covered_urls"])
+
 
 if __name__ == "__main__":
     unittest.main()
