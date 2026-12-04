@@ -611,15 +611,18 @@ function HoldingsSummary({ rows, history, benchmarkPoints, loadingBenchmark, ran
   }, [ready, stockRows, history, state.trades, state.cashStart, state.soldHistory, since])
   const chartPoints = useMemo(() => oneRoundPerPoint((result?.series || []).map((point) => {
     if (point.key === '~') {
-      // "Now" is when the page loaded, but no later than just after the last
-      // sample, so the chart does not stretch flat into the evening.
+      // "Now" is the latest live update (or the page load), kept just after
+      // the last sample: never before it, which would bend the line back on
+      // itself once newer samples arrive, and no more than 15 minutes after
+      // it, so the chart does not stretch flat into the evening.
       const lastStamp = Math.max(0, ...(result?.series || []).map((item) => Number(item.key.split('T')[1]) || 0))
-      const now = range === '1d' ? (lastStamp ? Math.min(state.loadedAt || lastStamp + 60, lastStamp + 15 * 60) : state.loadedAt) : null
+      const latest = liveUpdatedAt ? liveUpdatedAt.getTime() / 1000 : state.loadedAt
+      const now = range === '1d' ? (lastStamp ? Math.min(Math.max(latest || 0, lastStamp + 60), lastStamp + 15 * 60) : latest) : null
       return { date: sessionDay || localDate(), timestamp: now, close: point.value }
     }
     const [day, stamp] = point.key.split('T')
     return { date: day, timestamp: stamp ? Number(stamp) : null, close: point.value, label: range === '1d' && !stamp ? 'Prev close' : undefined }
-  })), [result, range, state.loadedAt, sessionDay])
+  })), [result, range, state.loadedAt, liveUpdatedAt, sessionDay])
   // The S&P 500 with the same money: the portfolio's start value and each
   // deposit buy SPY on the same days (see depositMatchedGain).
   const benchmarkGain = useMemo(() => result?.startDate
