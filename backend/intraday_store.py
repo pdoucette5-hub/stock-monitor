@@ -48,7 +48,10 @@ def load_intraday_prices() -> dict[str, list[dict[str, Any]]]:
             except (AttributeError, TypeError, ValueError):
                 continue
             if timestamp >= cutoff and close > 0:
-                valid.append({"timestamp": timestamp, "date": str(row.get("date") or ""), "close": close})
+                item = {"timestamp": timestamp, "date": str(row.get("date") or ""), "close": close}
+                if row.get("session"):
+                    item["session"] = str(row["session"])
+                valid.append(item)
         cleaned[str(ticker).strip().upper()] = sorted(valid, key=lambda row: row["timestamp"])
     return cleaned
 
@@ -83,6 +86,9 @@ def add_intraday_samples(samples: list[dict[str, Any]]) -> dict[str, Any]:
             "date": datetime.fromtimestamp(timestamp, tz=timezone.utc).date().isoformat(),
             "close": close,
         }
+        # Samples from after hours, overnight or pre-market say which.
+        if sample.get("session"):
+            payload["session"] = str(sample["session"])
         existing = next((index for index, row in enumerate(rows) if int(row["timestamp"]) // 300 == bucket), None)
         if existing is None:
             rows.append(payload)
@@ -114,7 +120,7 @@ def latest_session_prices(tickers: list[str]) -> dict[str, list[dict[str, Any]]]
     shown as today. Only samples from the regular session are used.
     """
     store = {
-        ticker: [row for row in rows if _in_regular_session(row["timestamp"])]
+        ticker: [row for row in rows if _in_regular_session(row["timestamp"]) and not row.get("session")]
         for ticker, rows in load_intraday_prices().items()
     }
     session_date = max(
@@ -127,3 +133,54 @@ def latest_session_prices(tickers: list[str]) -> dict[str, list[dict[str, Any]]]
         rows = store.get(normalized, [])
         result[normalized] = [row for row in rows if session_date and str(row.get("date") or "") == session_date]
     return result
+
+
+def trading_date(timestamp: int) -> str:
+    """The trading day a sample belongs to: the overnight session (from 9 PM
+    New York time) counts toward the next weekday, like Nasdaq's own date."""
+    local = datetime.fromtimestamp(int(timestamp), tz=MARKET_TZ)
+    day = local.date()
+    if local.hour >= 20:
+        day += timedelta(days=1)
+    while day.weekday() >= 5:
+        day += timedelta(days=1)
+    return day.isoformat()
+
+
+def _is_extended(row: dict[str, Any]) -> bool:
+    return bool(row.get("session")) and row.get("session") != "regular"
+
+
+def trading_day_prices(tickers: list[str]) -> dict[str, Any]:
+    """Today's chart: every sample of the latest trading day, from the
+    overnight session (9 PM the evening before) through pre-market, the
+    regular session and after hours (to 8 PM). Extended-hours samples carry
+    `session` and come only from liquid quotes (see extended_quotes); a
+    sample outside the regular session without one (VENU's Nasdaq trade) is
+    left out. Each sample's `date` is its trading day.
+
+    Also returns each ticker's previous close: the last regular-session
+    sample of the trading day before (the official close), for the start of
+    the chart before the daily history has that day's close.
+    """
+    store = load_intraday_prices()
+    dated: dict[str, list[dict[str, Any]]] = {}
+    for ticker, rows in store.items():
+        kept = []
+        for row in rows:
+            regular = _in_regular_session(row["timestamp"]) and not _is_extended(row)
+            if regular or _is_extended(row):
+                kept.append({**row, "date": trading_date(row["timestamp"]), **({} if regular else {"session": row["session"]})})
+        dated[ticker] = kept
+    day = max((row["date"] for rows in dated.values() for row in rows), default="")
+    series: dict[str, list[dict[str, Any]]] = {}
+    previous: dict[str, dict[str, Any]] = {}
+    for ticker in tickers:
+        normalized = str(ticker).strip().upper()
+        rows = dated.get(normalized, [])
+        series[normalized] = [row for row in rows if day and row["date"] == day]
+        before = [row for row in rows if row["date"] < day and not _is_extended(row)]
+        if before:
+            last = before[-1]
+            previous[normalized] = {"date": last["date"], "close": last["close"]}
+    return {"trading_date": day or None, "series": series, "previous_close": previous}

@@ -11,7 +11,7 @@ import {
   saveStockScenario, syncSheetTickers, refreshIntradayPrices, fetchExtendedPrices,
 } from '../lib/api'
 import { apiToForm, formToApi } from '../lib/scenarioForm'
-import { cashActivity, combinedPeriodGain, depositMatchedGain, gain, gainForRow, historyStartDate, latestSessionDate, PERFORMANCE_MODES_FOR_FILTER, periodGainFromHoldings, localDate, summarizeHoldings, withPreviousClose } from '../lib/holdingsGain'
+import { cashActivity, combinedPeriodGain, depositMatchedGain, gain, gainForRow, historyStartDate, isExtended, isRegularTime, latestSessionDate, marketSession, PERFORMANCE_MODES_FOR_FILTER, periodGainFromHoldings, localDate, SESSION_LABELS, summarizeHoldings, withPreviousClose } from '../lib/holdingsGain'
 import { useAuth } from '../auth/AuthContext'
 import { formatMoney } from '../lib/format'
 import { withEarnings } from '../lib/earningsOverlay'
@@ -84,7 +84,11 @@ function ExtendedPrice({ quote }) {
   const traded = new Date(quote.traded_at)
   const time = traded.toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' })
   const up = quote.change_pct >= 0
-  return <span title={`Latest ${quote.label.toLowerCase()} trade, against the last official close of ${formatMoney(quote.close)}. Thin trading: prices can jump on a few trades.`} className="whitespace-nowrap rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700">{quote.label} {formatMoney(quote.price)} <span className={up ? 'text-emerald-600' : 'text-red-600'}>{up ? '+' : ''}{Number(quote.change_pct).toFixed(2)}%</span> <span className="font-normal text-slate-500">· {time}</span></span>
+  const thin = quote.liquid === false
+  const title = thin
+    ? `Thin: the bid and ask are ${quote.spread_pct == null ? 'missing' : `${Number(quote.spread_pct).toFixed(1)}% apart`}, so this last trade (a few shares can move it) is left off the chart. Last official close ${formatMoney(quote.close)}.`
+    : `${quote.label}: the middle of the bid ${formatMoney(quote.bid)} and ask ${formatMoney(quote.ask)}, against the last official close of ${formatMoney(quote.close)}. Last trade ${formatMoney(quote.last_trade)}.`
+  return <span title={title} className={`whitespace-nowrap rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold ${thin ? 'text-slate-500' : 'text-slate-700'}`}>{quote.label} {formatMoney(quote.price)} <span className={thin ? '' : up ? 'text-emerald-600' : 'text-red-600'}>{up ? '+' : ''}{Number(quote.change_pct).toFixed(2)}%</span> <span className="font-normal text-slate-500">· {thin ? 'thin' : time}</span></span>
 }
 
 function usMarketOpen(now = new Date()) {
@@ -232,6 +236,15 @@ function Chart({ points, positive, signed = false, compact = false, fill = false
   const x = (i) => xs[i]
   const y = (v) => useLog ? top + (Math.log(max / v) / Math.log(max / min)) * plotHeight : top + ((max - v) / span) * plotHeight
   const line = values.map((v, i) => `${i ? 'L' : 'M'} ${x(i)} ${y(v)}`).join(' ')
+  // After hours, overnight and pre-market (marked by the server, or by the
+  // summary): those stretches of the line are dashed.
+  const extendedAt = valid.map((point) => Boolean(point?.extended) || isExtended(point))
+  const hasExtended = extendedAt.some(Boolean)
+  const segmentsPath = (dashed) => values.map((v, i) => {
+    if (!i) return ''
+    if ((extendedAt[i] || extendedAt[i - 1]) !== dashed) return ''
+    return `M ${x(i - 1)} ${y(values[i - 1])} L ${x(i)} ${y(v)}`
+  }).join(' ')
   // A path that breaks wherever the value is missing (loss-making stretches).
   const gappedPath = (series, toY) => series.map((v, i) => v == null ? '' : `${i && series[i - 1] != null ? 'L' : 'M'} ${x(i)} ${toY(v)}`).join(' ')
   const peLabel = (value) => { const pe = value / peScale; return `${pe >= 10 ? Math.round(pe) : pe.toFixed(1)}x` }
@@ -243,7 +256,7 @@ function Chart({ points, positive, signed = false, compact = false, fill = false
     ? pointDate(point).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
     : pointDate(point).toLocaleDateString(undefined, { month: 'short', day: showYears ? undefined : 'numeric', year: showYears ? '2-digit' : undefined })
   const tooltipDate = (point) => point?.label ? point.label : intraday
-    ? pointDate(point).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+    ? `${pointDate(point).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}${extendedAt[valid.indexOf(point)] ? ` · ${SESSION_LABELS[point.session] || SESSION_LABELS[marketSession(pointDate(point))] || 'extended'}` : ''}`
     : date(point.date)
   // Intraday: ticks on round times (every 15 minutes, half hour, hour, ...)
   // plus any labelled point such as the previous close. Daily: evenly spaced.
@@ -261,7 +274,7 @@ function Chart({ points, positive, signed = false, compact = false, fill = false
     hasEarnings && hover.quarter_eps != null && { key: 'earnings', color: '#fbbf24', text: `Quarter EPS ${formatMoney(hover.quarter_eps)}${hover.quarter_end ? ` · ${quarterLabel(hover.quarter_end)}` : ''}` },
     hasPe && peValues[hoveredIndex] != null && { key: 'pe', color: '#c4b5fd', text: `P/E ${peValues[hoveredIndex].toFixed(1)}x · quarter EPS × 4 ${formatMoney(hover.eps)}` },
   ].filter(Boolean) : []
-  const tooltipWidth = hoverExtras.length ? 230 : 136; const tooltipX = hoverX > width - tooltipWidth - 44 ? hoverX - tooltipWidth - 10 : hoverX + 10; const tooltipY = Math.max(8, Math.min(height - 64 - hoverExtras.length * 15, hoverY - 58))
+  const tooltipWidth = hoverExtras.length ? 230 : hover && extendedAt[hoveredIndex] ? 196 : 136; const tooltipX = hoverX > width - tooltipWidth - 44 ? hoverX - tooltipWidth - 10 : hoverX + 10; const tooltipY = Math.max(8, Math.min(height - 64 - hoverExtras.length * 15, hoverY - 58))
   // Hover picks the point nearest the pointer along the x axis.
   const onPointerMove = (event) => {
     const rect = event.currentTarget.getBoundingClientRect()
@@ -275,7 +288,7 @@ function Chart({ points, positive, signed = false, compact = false, fill = false
     {yTicks.map((tick, tickIndex) => <g key={tick.y}><line x1={left} x2={width - right} y1={tick.y} y2={tick.y} stroke="#e2e8f0" strokeDasharray="4 6" /><text x={left - 9} y={tick.y + 4} textAnchor="end" fontSize="11" fill="#64748b">{yLabels[tickIndex]}</text></g>)}
     {xTicks.map((tick) => <g key={tick.key}><line x1={tick.px} x2={tick.px} y1={top} y2={top + plotHeight} stroke="#f1f5f9" /><text x={tick.px} y={height - 10} textAnchor={tick.px <= left + 1 ? 'start' : tick.px > width - right - 40 ? 'end' : 'middle'} fontSize="11" fill="#64748b">{tick.label}</text></g>)}
     {signed && min < 0 && max > 0 && <line x1={left} x2={width - right} y1={y(0)} y2={y(0)} stroke="#94a3b8" />}
-    <path d={area} fill={`url(#${id})`} /><path d={line} fill="none" stroke={color} strokeWidth="3" strokeLinejoin="round" strokeLinecap="round" />
+    <path d={area} fill={`url(#${id})`} />{hasExtended ? <><path d={segmentsPath(false)} fill="none" stroke={color} strokeWidth="3" strokeLinejoin="round" strokeLinecap="round" /><path d={segmentsPath(true)} fill="none" stroke={color} strokeWidth="2" strokeDasharray="5 4" strokeLinecap="round" opacity=".7" /></> : <path d={line} fill="none" stroke={color} strokeWidth="3" strokeLinejoin="round" strokeLinecap="round" />}
     {projectionLines.map((projection) => projection.past ? <g key={projection.id} opacity=".8"><path d={projection.points.map((point, i) => `${i ? 'L' : 'M'} ${xTime(point.time)} ${y(point.value)}`).join(' ')} fill="none" stroke={projection.color} strokeWidth="1.75" strokeDasharray="3 3" /><circle cx={xTime(projection.points[0].time)} cy={y(projection.points[0].value)} r="2.5" fill={projection.color} /></g> : <g key={projection.id}><path d={projection.points.map((point, i) => `${i ? 'L' : 'M'} ${xTime(point.time)} ${y(point.value)}`).join(' ')} fill="none" stroke={projection.color} strokeWidth="2" strokeDasharray="6 5" /><text x={Math.min(xTime(projection.points.at(-1).time) - 4, width - right - 4)} y={y(projection.points.at(-1).value) - 6} textAnchor="end" fontSize="11" fontWeight="600" fill={projection.color}>{projectionLabel(projection, compact)}</text></g>)}
     {hasEarnings && <path d={gappedPath(earningsValues, y)} fill="none" stroke={EARNINGS_COLOR} strokeWidth="2" strokeLinejoin="round" />}
     {peScale && <><path d={gappedPath(peScaled, y)} fill="none" stroke={PE_COLOR} strokeWidth="1.5" strokeLinejoin="round" opacity=".85" />{yTicks.map((tick) => <text key={`pe-${tick.y}`} x={width - right + 6} y={tick.y + 4} fontSize="11" fill={PE_COLOR}>{peLabel(tick.value)}</text>)}</>}
@@ -320,6 +333,8 @@ export default function Holdings() {
   const [filter, setFilter] = useState('managed')
   const [ticker, setTicker] = useState(''); const [range, setRange] = useState('1y'); const [history, setHistory] = useState({})
   const [livePrices, setLivePrices] = useState({}); const [liveUpdatedAt, setLiveUpdatedAt] = useState(null)
+  // Today: each stock's previous official close, from the intraday samples.
+  const [prevCloses, setPrevCloses] = useState({})
   const [loadingHistory, setLoadingHistory] = useState(false); const [modal, setModal] = useState(false)
   const [addOpen, setAddOpen] = useState(false); const [menu, setMenu] = useState(false); const [maintenanceMenu, setMaintenanceMenu] = useState(false)
   const [newTicker, setNewTicker] = useState(''); const [newShares, setNewShares] = useState(''); const [shareDraft, setShareDraft] = useState('')
@@ -380,7 +395,7 @@ export default function Holdings() {
   const fetchList = useMemo(() => [...new Set([...tickerList.split(','), ...INDEX_TICKERS])].filter(Boolean), [tickerList])
   useEffect(() => {
     if (!tickerList) return; let cancelled = false; setLoadingHistory(true)
-    fetchPriceComparison(fetchList, range).then((result) => { if (!cancelled) setHistory(result?.price_series || result?.series || {}) }).catch(() => { if (!cancelled) setHistory({}) }).finally(() => { if (!cancelled) setLoadingHistory(false) })
+    fetchPriceComparison(fetchList, range).then((result) => { if (!cancelled) { setHistory(result?.price_series || result?.series || {}); setPrevCloses(result?.previous_close || {}) } }).catch(() => { if (!cancelled) setHistory({}) }).finally(() => { if (!cancelled) setLoadingHistory(false) })
     return () => { cancelled = true }
   }, [range, tickerList, fetchList])
   // For Today, gains start from the previous close rather than the first intraday sample.
@@ -405,10 +420,11 @@ export default function Holdings() {
         const series = result?.price_series || result?.series || {}
         const latest = {}
         for (const [symbol, points] of Object.entries(series)) {
-          const last = (points || []).filter((point) => point?.timestamp != null && Number(point.close) > 0).at(-1)
+          // Prices stay official: pre-market samples never become the price.
+          const last = (points || []).filter((point) => point?.timestamp != null && Number(point.close) > 0 && !isExtended(point)).at(-1)
           if (last) latest[symbol] = Number(last.close)
         }
-        setHistory(series); setLivePrices(latest); setLiveUpdatedAt(new Date())
+        setHistory(series); setPrevCloses(result?.previous_close || {}); setLivePrices(latest); setLiveUpdatedAt(new Date())
       } catch {
         // Keep showing the last good prices; the next update tries again.
       }
@@ -417,31 +433,40 @@ export default function Holdings() {
     return () => { cancelled = true; clearInterval(timer) }
   }, [range, full, tickerList, fetchList])
   // Outside the regular session (after hours, overnight, pre-market): each
-  // stock's latest trade against its last close, every 5 minutes while the
-  // page is visible. Charts and the day's change stay on the regular session.
+  // stock's latest quote against its last close, every 5 minutes while the
+  // page is visible, and Today's chart reloaded with the extended-hours
+  // samples (taken every 15 minutes). The day's change stays official.
   useEffect(() => {
     if (!tickerList) return undefined
     let cancelled = false
+    let first = true
     const update = async () => {
       if (document.hidden) return
+      const open = usMarketOpen()
       try {
-        const result = usMarketOpen() ? null : await fetchExtendedPrices(tickerList.split(','))
+        const result = open ? null : await fetchExtendedPrices(tickerList.split(','))
         if (!cancelled) setExtended(result?.quotes || {})
+        if (!open && range === '1d' && !first) {
+          const prices = await fetchPriceComparison(fetchList, '1d', true)
+          if (!cancelled && prices) { setHistory(prices?.price_series || prices?.series || {}); setPrevCloses(prices?.previous_close || {}) }
+        }
       } catch { /* keep the last prices */ }
+      first = false
     }
     update()
     const timer = setInterval(update, 5 * 60 * 1000)
     return () => { cancelled = true; clearInterval(timer) }
-  }, [tickerList])
+  }, [tickerList, range, fetchList])
   // Today on a weekend or holiday shows the last trading day.
   const sessionDay = useMemo(() => range === '1d' ? latestSessionDate(history) : null, [range, history])
-  const gainHistory = useMemo(() => range === '1d' ? withPreviousClose(history, dailyHistory, sessionDay) : history, [range, history, dailyHistory, sessionDay])
+  const gainHistory = useMemo(() => range === '1d' ? withPreviousClose(history, dailyHistory, sessionDay, prevCloses) : history, [range, history, dailyHistory, sessionDay, prevCloses])
   // The summary adds up only the listed holdings, so it gets the benchmark separately.
   const summaryHistory = useMemo(() => {
     const held = new Set(rows.map((row) => row.ticker))
     return Object.fromEntries(Object.entries(gainHistory).filter(([symbol]) => held.has(symbol) || !INDEX_TICKERS.includes(symbol)))
   }, [gainHistory, rows])
-  const benchmarkPoints = gainHistory[BENCHMARK]
+  // The S&P comparison stays on official prices.
+  const benchmarkPoints = useMemo(() => (gainHistory[BENCHMARK] || []).filter((point) => !isExtended(point)), [gainHistory])
   const selected = rows.find((row) => row.ticker === ticker); const points = history[ticker] || []; const selectedGain = gainForRow(selected, gainHistory[ticker] || points, range)
   const selectTicker = (nextTicker) => {
     setTicker(nextTicker)
@@ -558,7 +583,7 @@ export default function Holdings() {
         load(true),
         rows.length ? fetchPriceComparison(rows.map((row) => row.ticker), range, true) : Promise.resolve(null),
       ])
-      if (result) setHistory(result?.price_series || result?.series || {})
+      if (result) { setHistory(result?.price_series || result?.series || {}); setPrevCloses(result?.previous_close || {}) }
     } catch (err) { setFormError(err.message) }
     finally { setLoadingHistory(false) }
   }
@@ -582,7 +607,8 @@ function IndexCharts({ history, range, loading }) {
   return <section aria-label="Market indexes" className="mt-3 grid gap-3 lg:grid-cols-2">
     {INDEXES.map(([symbol, name, fund]) => {
       const points = history?.[symbol] || []
-      const change = gain(points)
+      // The change is the official one; the chart also shows extended hours.
+      const change = gain(points.filter((point) => !isExtended(point)))
       const positive = (change?.percent ?? 0) >= 0
       return <div key={symbol} className="rounded-2xl border border-slate-200 bg-white px-5 py-4 shadow-sm">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -636,7 +662,12 @@ function HoldingsSummary({ rows, history, benchmarkPoints, loadingBenchmark, ran
     const stocks = periodGainFromHoldings([...stockRows, ...soldRows], { ...state.soldHistory, ...history }, state.trades)
     return combinedPeriodGain(stocks, cashActivity(state.trades, state.cashStart, stocks?.startDate || since, since))
   }, [ready, stockRows, history, state.trades, state.cashStart, state.soldHistory, since])
-  const chartPoints = useMemo(() => oneRoundPerPoint((result?.series || []).map((point) => {
+  // Today after the close, overnight or before the open: the line runs on
+  // with the extended-hours samples (dashed), so the official "now" point,
+  // which would pull it back to the close, is left off the chart.
+  const lastStamp = Math.max(0, ...(result?.series || []).map((item) => Number(item.key.split('T')[1]) || 0))
+  const extendedNow = range === '1d' && lastStamp > 0 && !isRegularTime(lastStamp)
+  const chartPoints = useMemo(() => oneRoundPerPoint((result?.series || []).filter((point) => !(extendedNow && point.key === '~')).map((point) => {
     if (point.key === '~') {
       // "Now" is the latest live update (or the page load), kept just after
       // the last sample: never before it, which would bend the line back on
@@ -648,8 +679,17 @@ function HoldingsSummary({ rows, history, benchmarkPoints, loadingBenchmark, ran
       return { date: sessionDay || localDate(), timestamp: now, close: point.value }
     }
     const [day, stamp] = point.key.split('T')
-    return { date: day, timestamp: stamp ? Number(stamp) : null, close: point.value, label: range === '1d' && !stamp ? 'Prev close' : undefined }
-  })), [result, range, state.loadedAt, liveUpdatedAt, sessionDay])
+    return { date: day, timestamp: stamp ? Number(stamp) : null, close: point.value, label: range === '1d' && !stamp ? 'Prev close' : undefined, extended: range === '1d' && Boolean(stamp) && !isRegularTime(Number(stamp)) }
+  })), [result, range, state.loadedAt, liveUpdatedAt, sessionDay, extendedNow])
+  // How far the extended-hours prices are from the official ones (the last
+  // close), for the line under the day's gain.
+  const extendedMove = useMemo(() => {
+    if (!extendedNow) return null
+    const official = (result?.series || []).find((point) => point.key === '~')?.value
+    const latest = chartPoints.at(-1)?.close
+    if (!(official > 0) || !Number.isFinite(latest)) return null
+    return { label: SESSION_LABELS[marketSession(new Date(lastStamp * 1000))] || 'Extended hours', amount: latest - official, percent: ((latest - official) / official) * 100 }
+  }, [extendedNow, result, chartPoints, lastStamp])
   // The S&P 500 with the same money: the portfolio's start value and each
   // deposit buy SPY on the same days (see depositMatchedGain).
   const benchmarkGain = useMemo(() => result?.startDate
@@ -690,7 +730,7 @@ function HoldingsSummary({ rows, history, benchmarkPoints, loadingBenchmark, ran
     <div className="grid gap-x-6 gap-y-4 md:grid-cols-[230px_minmax(0,1fr)]">
     <div className="flex flex-col justify-center gap-5">
       <div><div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Total value</div><div className="text-2xl font-black text-slate-950">{formatMoney(totalValue)}</div>{cash != null && <div className="text-[11px] text-slate-500">incl. {formatMoney(cash)} cash</div>}</div>
-      <div><div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Gain / loss · {rangeLabel}</div><div className={`text-2xl font-black ${tone}`}>{!modes ? '—' : loading ? '…' : change == null ? '—' : `${change >= 0 ? '+' : ''}${formatMoney(change)}`}<span className="ml-2 whitespace-nowrap text-base font-bold">{modes && !loading && result ? percent(result.percent, 2) : ''}</span></div><div className="mt-1 text-xs text-slate-500" title="What the same money would have made in the S&P 500 (SPY, price only): your value at the start of the period and each deposit buy SPY on the same day">S&amp;P 500, same deposits <span className={`font-bold ${benchmarkGain ? benchmarkGain.percent >= 0 ? 'text-emerald-600' : 'text-red-600' : ''}`}>{benchmarkGain ? percent(benchmarkGain.percent, 2) : loadingBenchmark || loading ? '…' : '—'}</span>{benchmarkGain && modes && !loading && result && Number.isFinite(result.percent) && <span title="Your gain minus the S&P 500's, in percentage points"> · you {result.percent - benchmarkGain.percent >= 0 ? '+' : '−'}{Math.abs(result.percent - benchmarkGain.percent).toFixed(2)} pts</span>}</div></div>
+      <div><div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Gain / loss · {rangeLabel}</div><div className={`text-2xl font-black ${tone}`}>{!modes ? '—' : loading ? '…' : change == null ? '—' : `${change >= 0 ? '+' : ''}${formatMoney(change)}`}<span className="ml-2 whitespace-nowrap text-base font-bold">{modes && !loading && result ? percent(result.percent, 2) : ''}</span></div><div className="mt-1 text-xs text-slate-500" title="What the same money would have made in the S&P 500 (SPY, price only): your value at the start of the period and each deposit buy SPY on the same day">S&amp;P 500, same deposits <span className={`font-bold ${benchmarkGain ? benchmarkGain.percent >= 0 ? 'text-emerald-600' : 'text-red-600' : ''}`}>{benchmarkGain ? percent(benchmarkGain.percent, 2) : loadingBenchmark || loading ? '…' : '—'}</span>{benchmarkGain && modes && !loading && result && Number.isFinite(result.percent) && <span title="Your gain minus the S&P 500's, in percentage points"> · you {result.percent - benchmarkGain.percent >= 0 ? '+' : '−'}{Math.abs(result.percent - benchmarkGain.percent).toFixed(2)} pts</span>}</div>{extendedMove && <div className="mt-1 text-xs text-slate-500" title="Large stocks at the middle of their bid and ask, against the last official close. Stocks with a spread over 1% stay at their close. Not part of the day's gain or the total value.">{extendedMove.label} since the close <span className={`font-bold ${extendedMove.amount >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>{extendedMove.amount >= 0 ? '+' : '−'}{formatMoney(Math.abs(extendedMove.amount))} ({extendedMove.percent >= 0 ? '+' : ''}{extendedMove.percent.toFixed(2)}%)</span></div>}</div>
       <div className="text-xs text-slate-500"><div>{filterLabel} · {rows.length} positions</div>{liveUpdatedAt && <div>Live · updated {liveUpdatedAt.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</div>}{note && <div>{note}</div>}</div>
     </div>
     <div className="min-w-0">{loading ? <div className="flex h-64 items-center justify-center text-sm text-slate-500">Loading…</div> : <Chart points={chartPoints} positive={(change ?? 0) >= 0} compact fill heightClass="h-64" label="Portfolio value over the period" empty="No price history for this period." projections={projections} projectUntil={projectUntil} logScale={forecastPrefs.log} />}</div>

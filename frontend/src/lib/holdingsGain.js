@@ -137,15 +137,23 @@ const END_KEY = '~'
 // daily series such as the 7D range), followed by any intraday samples taken
 // today. Samples from an earlier day are ignored, so stale intraday data can
 // never become the starting point. `today` is the local date (YYYY-MM-DD).
-export function withPreviousClose(history, dailyHistory, today) {
+//
+// intradayPriors ({ ticker: { date, close } }, from the Today response) is the
+// last regular-session sample of the day before: the official close, for the
+// evening before the daily history has that day's close. The daily close wins
+// when both are for the same day.
+export function withPreviousClose(history, dailyHistory, today, intradayPriors = {}) {
   const result = {}
   const tickers = new Set([...Object.keys(history || {}), ...Object.keys(dailyHistory || {})])
   const priors = {}
   for (const ticker of tickers) {
-    priors[ticker] = (dailyHistory?.[ticker] || [])
+    const daily = (dailyHistory?.[ticker] || [])
       .filter((point) => Number.isFinite(Number(point?.close)) && String(point?.date || '').slice(0, 10) < today)
       .sort((a, b) => (String(a.date) < String(b.date) ? -1 : 1))
       .at(-1)
+    const intraday = intradayPriors?.[ticker]
+    const usable = intraday && Number(intraday.close) > 0 && String(intraday.date || '').slice(0, 10) < today
+    priors[ticker] = usable && (!daily || String(intraday.date).slice(0, 10) > String(daily.date).slice(0, 10)) ? intraday : daily
   }
   // Every previous close is the start of Today, so they all share one date
   // (the latest). Otherwise a stock whose daily history is a day behind
@@ -183,6 +191,50 @@ function dayBefore(isoDate) {
   return addDays(isoDate, -1)
 }
 
+// Trading sessions, New York time (as backend/extended_quotes.py): regular
+// 9:30 to 4, after hours to 8, a pause, overnight from 9 PM (Sunday to
+// Thursday nights) to 4 AM, then pre-market.
+function newYorkClock(when) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(when).map((part) => [part.type, part.value]))
+  return { weekday: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].indexOf(parts.weekday), minutes: Number(parts.hour) * 60 + Number(parts.minute), date: `${parts.year}-${parts.month}-${parts.day}` }
+}
+
+export function marketSession(when = new Date()) {
+  const { weekday, minutes } = newYorkClock(when)
+  const weekdayOpen = weekday < 5
+  if (minutes >= 9 * 60 + 30 && minutes < 16 * 60) return weekdayOpen ? 'regular' : 'closed'
+  if (minutes >= 16 * 60 && minutes < 20 * 60) return weekdayOpen ? 'after_hours' : 'closed'
+  if (minutes >= 21 * 60) return [6, 0, 1, 2, 3].includes(weekday) ? 'overnight' : 'closed'
+  if (minutes < 4 * 60) return weekdayOpen ? 'overnight' : 'closed'
+  if (minutes >= 4 * 60 && minutes < 9 * 60 + 30) return weekdayOpen ? 'pre_market' : 'closed'
+  return 'closed'
+}
+
+// A sample time inside the regular session, 9:30 to 4:00 inclusive (the
+// closing sample is stamped 4:00).
+export function isRegularTime(seconds) {
+  if (!(Number(seconds) > 0)) return false
+  const { weekday, minutes } = newYorkClock(new Date(Number(seconds) * 1000))
+  return weekday < 5 && minutes >= 9 * 60 + 30 && minutes <= 16 * 60
+}
+
+export const SESSION_LABELS = { after_hours: 'After hours', overnight: 'Overnight', pre_market: 'Pre-market' }
+
+// The trading day a moment belongs to: from 8 PM New York time it is the next
+// weekday's (its overnight session starts at 9), as the server dates samples.
+export function tradingDate(now = new Date()) {
+  const { minutes, date } = newYorkClock(now)
+  let day = date
+  if (minutes >= 20 * 60) day = addDays(day, 1)
+  while ([0, 6].includes(new Date(`${day}T12:00:00`).getDay())) day = addDays(day, 1)
+  return day
+}
+
+// An after-hours, overnight or pre-market sample (the server marks them).
+export function isExtended(point) {
+  return Boolean(point?.session && point.session !== 'regular')
+}
+
 export function localDate(now = new Date()) {
   const pad = (value) => String(value).padStart(2, '0')
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
@@ -191,7 +243,7 @@ export function localDate(now = new Date()) {
 // The trading day Today shows: the latest date in the history, up to today.
 // On a weekend or holiday that is the last day the market was open, so Today
 // shows that day's gain instead of nothing.
-export function latestSessionDate(history, today = localDate()) {
+export function latestSessionDate(history, today = tradingDate()) {
   let latest = null
   for (const points of Object.values(history || {})) {
     for (const point of points || []) {

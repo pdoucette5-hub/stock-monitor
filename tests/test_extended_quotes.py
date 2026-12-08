@@ -10,8 +10,8 @@ def at(day, hour, minute=0):
     return datetime(2026, 12, day, hour, minute, tzinfo=eq.MARKET_TZ)
 
 
-def quote(price, stamp, close=None, close_stamp=None, net_change="0"):
-    data = {"symbol": "AMD", "primaryData": {"lastSalePrice": f"${price}", "lastTradeTimestamp": stamp, "netChange": net_change, "isRealTime": True}}
+def quote(price, stamp, close=None, close_stamp=None, net_change="0", bid="", ask=""):
+    data = {"symbol": "AMD", "primaryData": {"lastSalePrice": f"${price}", "lastTradeTimestamp": stamp, "netChange": net_change, "isRealTime": True, "bidPrice": bid and f"${bid}", "askPrice": ask and f"${ask}"}}
     if close is not None:
         data["secondaryData"] = {"lastSalePrice": f"${close}", "lastTradeTimestamp": f"Closed at {close_stamp}"}
     return data
@@ -45,6 +45,17 @@ class ParseTests(unittest.TestCase):
         self.assertIsNone(eq.parse_quote("AMD", quote("100", "Dec 8, 2026 10:00 AM ET", net_change="1")))
         # Last trade was after hours yesterday, before today's close: nothing since.
         self.assertIsNone(eq.parse_quote("AMD", quote("100", "Dec 7, 2026 5:00 PM ET", "101", "Dec 8, 2026 4:00 PM ET")))
+
+    def test_a_tight_quote_prices_at_the_midpoint(self):
+        # The last trade was a stray print far from the market.
+        parsed = eq.parse_quote("AMD", quote("684.26", "Dec 8, 2026 4:45 PM ET", "650.00", "Dec 8, 2026 4:00 PM ET", bid="657.00", ask="658.00"))
+        self.assertEqual((parsed["price"], parsed["last_trade"], parsed["liquid"]), (657.5, 684.26, True))
+        self.assertEqual(parsed["change_pct"], 1.15)
+
+    def test_a_wide_spread_is_thin(self):
+        parsed = eq.parse_quote("AMD", quote("1.10", "Dec 8, 2026 4:45 PM ET", "1.16", "Dec 8, 2026 4:00 PM ET", bid="1.05", ask="1.13"))
+        self.assertEqual((parsed["price"], parsed["liquid"], parsed["spread_pct"]), (1.1, False, 7.34))
+        self.assertFalse(eq.parse_quote("AMD", quote("1.10", "Dec 8, 2026 4:45 PM ET", "1.16", "Dec 8, 2026 4:00 PM ET"))["liquid"])
 
 
 if __name__ == "__main__":

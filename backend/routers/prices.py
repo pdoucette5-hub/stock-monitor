@@ -12,7 +12,7 @@ import requests
 from fastapi import APIRouter, HTTPException, Header
 
 from backend.config import INTRADAY_FINNHUB_API_KEY, PRICE_IMPORT_SECRET
-from backend.intraday_store import add_intraday_samples, latest_session_prices
+from backend.intraday_store import add_intraday_samples, trading_day_prices
 from backend.logic import safe_float
 from backend.management_service import build_management_snapshot
 from backend.price_store import (
@@ -161,8 +161,11 @@ def get_price_comparison(
 
     try:
         if str(range).strip().lower() == "1d":
-            price_series = latest_session_prices(raw_tickers)
-            if any(len(points) >= 2 for points in price_series.values()):
+            # The whole trading day, extended hours included (each such
+            # sample has `session`); see trading_day_prices.
+            day = trading_day_prices(raw_tickers)
+            price_series = day["series"]
+            if any(points for points in price_series.values()):
                 daily_fallback = get_price_comparison_response(raw_tickers, range_key="1d").get(
                     "price_series",
                     {},
@@ -179,6 +182,8 @@ def get_price_comparison(
                     "range": "1d",
                     "resolution": "5",
                     "tickers": raw_tickers,
+                    "trading_date": day["trading_date"],
+                    "previous_close": day["previous_close"],
                     "series": price_series,
                     "price_series": price_series,
                 }
@@ -269,6 +274,16 @@ def sample_intraday_prices(
     )
     samples: list[dict[str, Any]] = []
     errors: dict[str, str] = {}
+    # Regular quotes during the session and for half an hour after it (they
+    # carry the official close); Nasdaq's quotes after hours, overnight and
+    # pre-market (from 4:05 PM, so the close keeps its own 5-minute slot).
+    from backend.extended_quotes import extended_quotes, session_at
+
+    now = datetime.now(ZoneInfo("America/New_York"))
+    session = session_at(now)
+    minutes = now.hour * 60 + now.minute
+    take_regular = session in {"regular", "closed"} or (session == "after_hours" and minutes < 16 * 60 + 30)
+    take_extended = session in {"overnight", "pre_market"} or (session == "after_hours" and minutes >= 16 * 60 + 5)
 
     def fetch_quote(ticker: str) -> dict[str, Any]:
         if ticker == "VENU":
@@ -281,18 +296,33 @@ def sample_intraday_prices(
             return {"ticker": ticker, "timestamp": timestamp, "close": float(quote["close"]), "previous_close": quote.get("previous_close")}
         return _finnhub_quote(ticker)
 
-    with ThreadPoolExecutor(max_workers=min(8, max(1, len(tickers)))) as executor:
-        futures = {executor.submit(fetch_quote, ticker): ticker for ticker in tickers}
-        for future in as_completed(futures):
-            ticker = futures[future]
+    if take_regular:
+        with ThreadPoolExecutor(max_workers=min(8, max(1, len(tickers)))) as executor:
+            futures = {executor.submit(fetch_quote, ticker): ticker for ticker in tickers}
+            for future in as_completed(futures):
+                ticker = futures[future]
+                try:
+                    sample = future.result()
+                    if sample["close"] > 0:
+                        samples.append(sample)
+                except Exception as exc:
+                    errors[ticker] = str(exc)
+    extended_count = 0
+    if take_extended:
+        # Only liquid quotes (spread within 1%), and only fresh ones: a thin
+        # stock stays at its close on the chart until it trades for real.
+        for ticker, quote in extended_quotes(tickers).items():
             try:
-                sample = future.result()
-                if sample["close"] > 0:
-                    samples.append(sample)
-            except Exception as exc:
-                errors[ticker] = str(exc)
+                fresh = (now - datetime.fromisoformat(quote["traded_at"])).total_seconds() <= 3600
+            except (KeyError, TypeError, ValueError):
+                fresh = False
+            if quote.get("liquid") and fresh and quote.get("session") == session:
+                samples.append({"ticker": ticker, "timestamp": int(now.timestamp()), "close": quote["price"], "session": session})
+                extended_count += 1
 
     result = add_intraday_samples(samples)
+    result["session"] = session
+    result["extended_samples"] = extended_count
     # Fix any stored previous close that differs from the official one the
     # quotes report (all tickers), so Today's change starts from the real close.
     corrections = _previous_close_corrections(samples)

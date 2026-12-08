@@ -205,9 +205,11 @@ class NewsTests(unittest.TestCase):
     def test_overnight_moves_use_extended_quotes_and_the_day_bar(self):
         night = news.datetime(2026, 12, 8, 1, 0, tzinfo=news.MARKET_TZ)
         extended = {
-            "AMD": {"ticker": "AMD", "price": 112.0, "close": 100.0, "change_pct": 12.0, "close_at": "2026-12-07T16:00:00-05:00", "traded_at": "2026-12-08T00:55:00-05:00"},
-            "NVDA": {"ticker": "NVDA", "price": 104.0, "close": 100.0, "change_pct": 4.0, "close_at": "2026-12-07T16:00:00-05:00", "traded_at": "2026-12-08T00:55:00-05:00"},
-            "ONEQ": {"ticker": "ONEQ", "price": 101.0, "close": 100.0, "change_pct": 1.0, "close_at": None, "traded_at": "2026-12-08T00:50:00-05:00"},
+            "AMD": {"ticker": "AMD", "price": 112.0, "close": 100.0, "change_pct": 12.0, "close_at": "2026-12-07T16:00:00-05:00", "liquid": True, "traded_at": "2026-12-08T00:55:00-05:00"},
+            "NVDA": {"ticker": "NVDA", "price": 104.0, "close": 100.0, "change_pct": 4.0, "close_at": "2026-12-07T16:00:00-05:00", "liquid": True, "traded_at": "2026-12-08T00:55:00-05:00"},
+            # A few odd-lot trades on a wide spread are not a move.
+            "VENU": {"ticker": "VENU", "price": 0.5, "close": 1.0, "change_pct": -50.0, "close_at": None, "liquid": False, "traded_at": "2026-12-08T00:55:00-05:00"},
+            "ONEQ": {"ticker": "ONEQ", "price": 101.0, "close": 100.0, "change_pct": 1.0, "close_at": None, "liquid": True, "traded_at": "2026-12-08T00:50:00-05:00"},
         }
         with mock.patch("backend.extended_quotes.extended_quotes", return_value=extended):
             result = self._movers({}, now=night)

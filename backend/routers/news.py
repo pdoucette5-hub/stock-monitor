@@ -509,6 +509,8 @@ def _extended_movers(feed: dict[str, Any], held: list[str], history: dict[str, l
     if session not in ("after_hours", "overnight", "pre_market"):
         return []
     quotes = extended_quotes([*held, move_watch.MARKET, "QQQ"])
+    # Only liquid quotes (spread within 1%): a few odd-lot trades are not a move.
+    quotes = {ticker: quote for ticker, quote in quotes.items() if quote.get("liquid")}
     market = quotes.get(move_watch.MARKET) or quotes.get("QQQ")
     market_move = market["change_pct"] if market else 0.0
     movers = []

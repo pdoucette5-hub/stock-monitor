@@ -12,6 +12,14 @@ includes extended-hours trades (Finnhub's free quote does not).
 Nasdaq's quote: outside the session, primaryData is the latest extended-hours
 trade and secondaryData holds the last official close ("Closed at Dec 7, 2026
 4:00 PM ET"). In the session primaryData is the regular price.
+
+Outside the session the last trade can be a few shares far from the market
+(seen Dec 8, 2026: META last $684 with a $657/$658 quote; VENU -5% on 626
+shares). So a stock's price is the midpoint of its bid and ask when that
+spread is at most 1% (large stocks are quoted within 0.01-0.2% after hours),
+and the stock counts as liquid. With a wider spread, or no quote, the price
+is the last trade and `liquid` is false: shown as thin, and left out of the
+Today chart and the move checks.
 """
 
 from __future__ import annotations
@@ -30,6 +38,7 @@ NASDAQ_INFO_URL = "https://api.nasdaq.com/api/quote/{ticker}/info"
 NASDAQ_HEADERS = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
 STAMP_FORMAT = "%b %d, %Y %I:%M %p ET"
 CACHE_SECONDS = 180
+MAX_SPREAD_PCT = 1.0
 ETFS = {"SPY", "ONEQ", "QQQ"}
 
 SESSION_LABELS = {"after_hours": "After hours", "overnight": "Overnight", "pre_market": "Pre-market"}
@@ -77,11 +86,18 @@ def parse_quote(ticker: str, data: dict[str, Any]) -> dict[str, Any] | None:
     secondary = data.get("secondaryData") or {}
     traded_at = _stamp(primary.get("lastTradeTimestamp"))
     try:
-        price = _money(primary.get("lastSalePrice"))
+        last = _money(primary.get("lastSalePrice"))
     except ValueError:
         return None
-    if traded_at is None or price <= 0:
+    if traded_at is None or last <= 0:
         return None
+    try:
+        bid, ask = _money(primary.get("bidPrice")), _money(primary.get("askPrice"))
+    except ValueError:
+        bid = ask = 0.0
+    spread_pct = round((ask - bid) / ((ask + bid) / 2) * 100, 2) if bid > 0 and ask >= bid else None
+    liquid = spread_pct is not None and spread_pct <= MAX_SPREAD_PCT
+    price = round((bid + ask) / 2, 4) if liquid else last
     session = session_at(traded_at)
     if session not in SESSION_LABELS:
         return None
@@ -94,7 +110,7 @@ def parse_quote(ticker: str, data: dict[str, Any]) -> dict[str, Any] | None:
             close = None
     if not close:
         try:
-            close = round(price - _money(primary.get("netChange")), 4)
+            close = round(last - _money(primary.get("netChange")), 4)
         except ValueError:
             close = None
     if not close or close <= 0:
@@ -104,6 +120,11 @@ def parse_quote(ticker: str, data: dict[str, Any]) -> dict[str, Any] | None:
     return {
         "ticker": ticker,
         "price": price,
+        "last_trade": last,
+        "bid": bid or None,
+        "ask": ask or None,
+        "spread_pct": spread_pct,
+        "liquid": liquid,
         "close": close,
         "close_at": close_at.isoformat() if close_at else None,
         "change_pct": round((price / close - 1) * 100, 2),

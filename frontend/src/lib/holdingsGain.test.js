@@ -432,3 +432,27 @@ test('cash ends the same whichever day after the balance date the period starts'
   const earlier = cashActivity(trades, { X: 1220 }, '2026-01-01', '2026-01-05')
   assert.equal(earlier.end, 720)
 })
+
+test('overnight trading counts toward the next trading day', async () => {
+  const { tradingDate, marketSession, isRegularTime } = await import('./holdingsGain.js')
+  const ny = (iso) => new Date(`${iso}-05:00`)
+  assert.equal(tradingDate(ny('2026-12-07T21:30:00')), '2026-12-08') // Monday night
+  assert.equal(tradingDate(ny('2026-12-08T19:00:00')), '2026-12-08') // after hours
+  assert.equal(tradingDate(ny('2026-12-11T21:30:00')), '2026-12-14') // Friday night
+  assert.equal(marketSession(ny('2026-12-07T22:00:00')), 'overnight')
+  assert.equal(marketSession(ny('2026-12-08T07:00:00')), 'pre_market')
+  assert.equal(marketSession(ny('2026-12-08T20:30:00')), 'closed')
+  assert.equal(isRegularTime(ny('2026-12-08T16:00:00').getTime() / 1000), true)
+  assert.equal(isRegularTime(ny('2026-12-08T16:15:00').getTime() / 1000), false)
+})
+
+test('the previous close comes from the intraday close when the daily one is older', () => {
+  const daily = { AAA: [{ date: '2026-12-04', close: 90 }, { date: '2026-12-07', close: 95 }] }
+  const today = { AAA: [{ date: '2026-12-09', timestamp: 1, close: 103, session: 'overnight' }] }
+  const result = wpc(today, daily, '2026-12-09', { AAA: { date: '2026-12-08', close: 100 } })
+  assert.deepEqual(result.AAA.map((point) => point.close), [100, 103])
+  assert.equal(result.AAA[0].date, '2026-12-08')
+  // Same day: the daily close wins.
+  const same = wpc(today, { AAA: [{ date: '2026-12-08', close: 99.5 }] }, '2026-12-09', { AAA: { date: '2026-12-08', close: 100 } })
+  assert.equal(same.AAA[0].close, 99.5)
+})
