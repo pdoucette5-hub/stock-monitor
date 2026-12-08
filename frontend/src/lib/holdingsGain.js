@@ -202,14 +202,25 @@ export function latestSessionDate(history, today = localDate()) {
   return latest || today
 }
 
-// The earliest date in the history, used to ask for the trades in the period.
+// The period's first day: the first date most stocks' histories share (the
+// earlier one on a tie). Not simply the earliest: a stock sold long ago has
+// no recent prices, so its window starts earlier (e.g. Dec 1 when the others
+// start Dec 8), and starting there would leave every other stock out of the
+// value at the start. A stock listed during the period starts later and
+// joins when its prices begin.
 export function historyStartDate(history) {
-  let start = null
+  const counts = new Map()
   for (const points of Object.values(history || {})) {
+    let first = null
     for (const point of points || []) {
       const date = String(point?.date || '').slice(0, 10)
-      if (date && (!start || date < start)) start = date
+      if (date && (!first || date < first)) first = date
     }
+    if (first) counts.set(first, (counts.get(first) || 0) + 1)
+  }
+  let start = null
+  for (const [date, count] of counts) {
+    if (!start || count > counts.get(start) || (count === counts.get(start) && date < start)) start = date
   }
   return start
 }
@@ -227,6 +238,9 @@ function signedShares(trade) {
 // trades: { ticker: [{ date, type, shares, price_per_share }] } on or after the
 //   period's first date (from /api/transactions/window).
 export function periodGainFromHoldings(rows, history, trades) {
+  // Decided by the stocks held now; sold stocks' windows can be out of date.
+  const heldNow = (rows || []).filter((row) => Number(row?.shares) > 0 && history?.[row.ticker])
+  const periodStart = historyStartDate(Object.fromEntries(heldNow.map((row) => [row.ticker, history[row.ticker]]))) || historyStartDate(history)
   const tickers = []
   const allKeys = new Set()
   const missing = []
@@ -237,6 +251,8 @@ export function periodGainFromHoldings(rows, history, trades) {
     if (!ticker || ((!Number.isFinite(sharesNow) || sharesNow <= 0) && !tickerTrades.length)) continue
     const points = (history?.[ticker] || [])
       .filter((point) => Number.isFinite(Number(point?.close)) && Number(point.close) > 0 && point?.date)
+      // Prices before the period's start (a sold stock's older window) are left out.
+      .filter((point) => !periodStart || String(point.date).slice(0, 10) >= periodStart)
       .map((point) => ({ key: pointKey(point), close: Number(point.close) }))
       .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
     if (!points.length) {

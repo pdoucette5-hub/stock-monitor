@@ -399,3 +399,18 @@ test('proceeds of shares never on record count as money put in on the sale day',
   assert.deepEqual(c.deposits, [{ date: '2026-10-02', amount: 4931 }])
   near(c.end, 931, 'cash left')
 })
+
+test('a sold stock with an older price window does not move the period start', () => {
+  // UNH was sold long ago; its last price is Nov 30, so its year starts Dec 1.
+  // The held stock's prices start Dec 8 and it counts as held from the start.
+  const history = {
+    AMD: [{ date: '2025-12-08', close: 100 }, { date: '2026-06-01', close: 110 }, { date: '2026-12-08', close: 120 }],
+    NVDA: [{ date: '2025-12-08', close: 50 }, { date: '2026-12-08', close: 50 }],
+    UNH: [{ date: '2025-12-01', close: 300 }, { date: '2025-12-05', close: 300 }, { date: '2026-11-30', close: 310 }],
+  }
+  const result = pgh([{ ticker: 'AMD', shares: 10, price: 120 }, { ticker: 'NVDA', shares: 10, price: 50 }, { ticker: 'UNH', shares: 0, price: null }], history, { UNH: [{ date: '2025-11-01', type: 'sell', shares: 5, price_per_share: 290 }] })
+  assert.equal(result.startDate, '2025-12-08')
+  assert.equal(result.startValue, 1500)
+  assert.equal(result.change, 200)
+  assert.ok(Math.abs(result.percent - 200 / 15) < 1e-9)
+})
