@@ -170,11 +170,15 @@ def get_price_comparison(
                     "price_series",
                     {},
                 )
+                # A stock with too few samples today (a thin one overnight)
+                # shows its daily closes, only those before the trading day,
+                # so a close is never placed at the start of the day.
+                trading_date = day["trading_date"] or ""
                 price_series = {
                     ticker: (
                         points
                         if len(points) >= 2
-                        else daily_fallback.get(ticker, [])
+                        else [point for point in daily_fallback.get(ticker, []) if str(point.get("date") or "")[:10] < trading_date]
                     )
                     for ticker, points in price_series.items()
                 }
