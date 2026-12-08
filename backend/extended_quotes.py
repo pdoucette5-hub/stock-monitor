@@ -1,0 +1,149 @@
+"""Prices outside the regular session: after hours, overnight, pre-market.
+
+Since December 2026 Nasdaq and NYSE Arca trade 23 hours a day on weekdays:
+the regular session (9:30 AM to 4 PM New York time), after hours (4 to 8 PM),
+an hour's pause, overnight (9 PM to 4 AM) and pre-market (4 to 9:30 AM).
+The app's charts, day change and forecast stay on regular-session prices (the
+4 PM close is still the official one, and overnight trading is thin). This
+module only answers "what is it trading at now, outside the session, and how
+far is that from the last close?", from Nasdaq's quote page data, which
+includes extended-hours trades (Finnhub's free quote does not).
+
+Nasdaq's quote: outside the session, primaryData is the latest extended-hours
+trade and secondaryData holds the last official close ("Closed at Dec 7, 2026
+4:00 PM ET"). In the session primaryData is the regular price.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import requests
+
+MARKET_TZ = ZoneInfo("America/New_York")
+NASDAQ_INFO_URL = "https://api.nasdaq.com/api/quote/{ticker}/info"
+NASDAQ_HEADERS = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
+STAMP_FORMAT = "%b %d, %Y %I:%M %p ET"
+CACHE_SECONDS = 180
+ETFS = {"SPY", "ONEQ", "QQQ"}
+
+SESSION_LABELS = {"after_hours": "After hours", "overnight": "Overnight", "pre_market": "Pre-market"}
+
+_cache: dict[str, tuple[float, dict[str, Any] | None]] = {}
+_lock = threading.Lock()
+
+
+def session_at(moment: datetime) -> str:
+    """Which trading session a New York time falls in."""
+    local = moment.astimezone(MARKET_TZ)
+    minutes = local.hour * 60 + local.minute
+    weekday = local.weekday()  # Monday 0 ... Sunday 6
+    if 9 * 60 + 30 <= minutes < 16 * 60:
+        return "regular" if weekday < 5 else "closed"
+    if 16 * 60 <= minutes < 20 * 60:
+        return "after_hours" if weekday < 5 else "closed"
+    if minutes >= 21 * 60:
+        # The overnight session starts Sunday to Thursday evenings.
+        return "overnight" if weekday in (6, 0, 1, 2, 3) else "closed"
+    if minutes < 4 * 60:
+        return "overnight" if weekday < 5 else "closed"
+    if 4 * 60 <= minutes < 9 * 60 + 30:
+        return "pre_market" if weekday < 5 else "closed"
+    return "closed"  # 8 to 9 PM: the nightly pause
+
+
+def _money(value: Any) -> float:
+    return float(str(value).replace("$", "").replace(",", "").replace("+", ""))
+
+
+def _stamp(value: Any) -> datetime | None:
+    text = str(value or "").removeprefix("Closed at ").strip()
+    try:
+        return datetime.strptime(text, STAMP_FORMAT).replace(tzinfo=MARKET_TZ)
+    except ValueError:
+        return None
+
+
+def parse_quote(ticker: str, data: dict[str, Any]) -> dict[str, Any] | None:
+    """The latest extended-hours trade and the last official close, or None
+    when the latest trade is from the regular session (or is older than the
+    close)."""
+    primary = data.get("primaryData") or {}
+    secondary = data.get("secondaryData") or {}
+    traded_at = _stamp(primary.get("lastTradeTimestamp"))
+    try:
+        price = _money(primary.get("lastSalePrice"))
+    except ValueError:
+        return None
+    if traded_at is None or price <= 0:
+        return None
+    session = session_at(traded_at)
+    if session not in SESSION_LABELS:
+        return None
+    close = close_at = None
+    if str(secondary.get("lastTradeTimestamp") or "").startswith("Closed at "):
+        close_at = _stamp(secondary.get("lastTradeTimestamp"))
+        try:
+            close = _money(secondary.get("lastSalePrice"))
+        except ValueError:
+            close = None
+    if not close:
+        try:
+            close = round(price - _money(primary.get("netChange")), 4)
+        except ValueError:
+            close = None
+    if not close or close <= 0:
+        return None
+    if close_at and traded_at <= close_at:
+        return None  # nothing has traded since the close
+    return {
+        "ticker": ticker,
+        "price": price,
+        "close": close,
+        "close_at": close_at.isoformat() if close_at else None,
+        "change_pct": round((price / close - 1) * 100, 2),
+        "traded_at": traded_at.isoformat(),
+        "session": session,
+        "label": SESSION_LABELS[session],
+        "real_time": bool(primary.get("isRealTime")),
+    }
+
+
+def _fetch(ticker: str) -> dict[str, Any] | None:
+    classes = ["etf", "stocks"] if ticker in ETFS else ["stocks", "etf"]
+    for asset_class in classes:
+        response = requests.get(NASDAQ_INFO_URL.format(ticker=ticker), params={"assetclass": asset_class}, headers=NASDAQ_HEADERS, timeout=10)
+        response.raise_for_status()
+        data = response.json().get("data")
+        if data and str(data.get("symbol") or "").upper() == ticker:
+            return parse_quote(ticker, data)
+    return None
+
+
+def extended_quotes(tickers: list[str]) -> dict[str, dict[str, Any]]:
+    """Each ticker's latest extended-hours trade, cached for 3 minutes."""
+    now = time.time()
+    wanted = sorted(set(tickers))
+    with _lock:
+        stale = [t for t in wanted if t not in _cache or now - _cache[t][0] > CACHE_SECONDS]
+
+    def load(ticker: str) -> tuple[str, dict[str, Any] | None]:
+        try:
+            return ticker, _fetch(ticker)
+        except Exception as exc:
+            print(f"Extended-hours quote unavailable for {ticker}: {exc}")
+            return ticker, None
+
+    if stale:
+        with ThreadPoolExecutor(max_workers=min(6, len(stale))) as executor:
+            fetched = list(executor.map(load, stale))
+        with _lock:
+            for ticker, quote in fetched:
+                _cache[ticker] = (now, quote)
+    with _lock:
+        return {t: _cache[t][1] for t in wanted if t in _cache and _cache[t][1]}

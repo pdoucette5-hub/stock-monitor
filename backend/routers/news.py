@@ -127,6 +127,8 @@ class MoveCheck(BaseModel):
     """Why a holding moved sharply today, from GET /api/news/movers."""
 
     move_pct: float
+    # "regular", or the extended-hours session the move happened in.
+    session: Literal["regular", "after_hours", "overnight", "pre_market"] = "regular"
     # The part the market does not explain, as /api/news/movers gave it.
     unexplained_pct: float | None = None
     market_move_pct: float | None = None
@@ -454,8 +456,14 @@ def news_movers(x_import_secret: str | None = Header(default=None)) -> dict[str,
         "market_move_pct": {ticker: None if move is None else round(move, 2) for ticker, move in market_moves.items()},
         "movers": [],
     }
+    from backend.extended_quotes import session_at
+
+    result["session"] = session_at(now)
+    if result["session"] != "regular":
+        result["movers"] = _extended_movers(feed, held, history, now)
+        return result  # outside the regular session: extended-hours moves only
     if market_move is None:
-        return result  # market closed, or no Nasdaq quote to compare with
+        return result  # no Nasdaq quote to compare with
     now_ts = int(now.timestamp())
     market_hour = move_watch.pct(quotes[move_watch.MARKET]["close"], move_watch.price_an_hour_ago(samples.get(move_watch.MARKET, []), now_ts, today))
     for ticker in held:
@@ -484,6 +492,53 @@ def news_movers(x_import_secret: str | None = Header(default=None)) -> dict[str,
             "covered_urls": covered_urls(entry),
         })
     return result
+
+
+# Outside the regular session a check stays current this long (the calendar
+# day changes in the middle of the overnight session).
+EXTENDED_RECHECK_SECONDS = 12 * 3600
+
+
+def _extended_movers(feed: dict[str, Any], held: list[str], history: dict[str, list[dict[str, Any]]], now: datetime) -> list[dict[str, Any]]:
+    """After hours, overnight and pre-market: the move from the last close,
+    with the same per-stock day bar as the session. There are no samples
+    outside the session, so there is no last-hour check."""
+    from backend.extended_quotes import extended_quotes, session_at
+
+    session = session_at(now)
+    if session not in ("after_hours", "overnight", "pre_market"):
+        return []
+    quotes = extended_quotes([*held, move_watch.MARKET, "QQQ"])
+    market = quotes.get(move_watch.MARKET) or quotes.get("QQQ")
+    market_move = market["change_pct"] if market else 0.0
+    movers = []
+    for ticker in held:
+        quote = quotes.get(ticker)
+        if not quote:
+            continue
+        close_day = (quote.get("close_at") or quote["traded_at"])[:10]
+        base = move_watch.baseline(history.get(ticker, []), history.get(move_watch.MARKET, []), close_day)
+        assessed = move_watch.assess(move_pct=quote["change_pct"], market_move_pct=market_move, hour_move_pct=None, market_hour_move_pct=None, base=base)
+        if not assessed["triggers"]:
+            continue
+        entry = feed["tickers"].get(ticker) or {}
+        last = (entry.get("move_checks") or [None])[-1]
+        recent = last if last and _checked_ago(last, now) < EXTENDED_RECHECK_SECONDS else None
+        if recent and abs(assessed["unexplained_pct"] - float(recent.get("unexplained_pct") or 0)) < assessed["day_bar_pct"]:
+            continue
+        movers.append({
+            "ticker": ticker,
+            **assessed,
+            "session": session,
+            "market_proxy": market["ticker"] if market else None,
+            "price": quote["price"],
+            "previous_close": quote["close"],
+            "traded_at": quote["traded_at"],
+            "checked_earlier_today": recent.get("explanation") if recent else None,
+            "last_summary": entry.get("summary", ""),
+            "covered_urls": covered_urls(entry),
+        })
+    return movers
 
 
 @router.post("/api/news/what-if")

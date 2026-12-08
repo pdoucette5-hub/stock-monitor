@@ -85,7 +85,7 @@ function MoveCheck({ checks }) {
   const up = check.move_pct >= 0
   return <section className="rounded-xl border border-slate-200 bg-white p-4">
     <div className="flex flex-wrap items-baseline justify-between gap-2">
-      <h3 className="text-sm font-bold text-slate-950">Why it moved · <span className={up ? 'text-emerald-600' : 'text-red-600'}>{up ? 'up' : 'down'} {Math.abs(check.move_pct).toFixed(1)}%</span>{check.market_move_pct != null && <span className="font-medium text-slate-500"> · Nasdaq {check.market_move_pct >= 0 ? '+' : ''}{Number(check.market_move_pct).toFixed(1)}%</span>}</h3>
+      <h3 className="text-sm font-bold text-slate-950">Why it moved · <span className={up ? 'text-emerald-600' : 'text-red-600'}>{up ? 'up' : 'down'} {Math.abs(check.move_pct).toFixed(1)}%{SESSION_NAMES[check.session] ? ` ${SESSION_NAMES[check.session]}` : ''}</span>{check.market_move_pct != null && <span className="font-medium text-slate-500"> · Nasdaq {check.market_move_pct >= 0 ? '+' : ''}{Number(check.market_move_pct).toFixed(1)}%</span>}</h3>
       <span className="text-[11px] text-slate-500">{when(check.checked_at)}{check.cause_found ? '' : ' · no clear cause'}</span>
     </div>
     <p className="mt-2 whitespace-pre-line text-sm text-slate-700">{check.explanation}</p>
@@ -138,6 +138,7 @@ function SuggestionCard({ ticker, suggestion, answered }) {
 }
 
 const RECENT_DAYS = 14
+const SESSION_NAMES = { after_hours: 'after hours', overnight: 'overnight', pre_market: 'pre-market' }
 
 function StoryList({ items }) {
   return <ul className="mt-2 divide-y divide-slate-200">{items.map((item) => <li key={item.id || item.url} className="py-3">

@@ -216,6 +216,12 @@ export function importTransactions(files, accountMappings = {}, commit = false) 
   })
 }
 
+// The latest after-hours, overnight or pre-market trade per ticker, against
+// its last official close (empty during the regular session).
+export function fetchExtendedPrices(tickers) {
+  return request(`/api/prices/extended?tickers=${encodeURIComponent(tickers.join(','))}`)
+}
+
 // News on held stocks from the scheduled Claude task.
 export function fetchNews() {
   return request('/api/news')

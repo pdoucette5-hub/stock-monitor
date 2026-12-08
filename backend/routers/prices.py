@@ -307,3 +307,17 @@ def sample_intraday_prices(
 @router.post("/api/prices/intraday/refresh")
 def refresh_intraday_prices() -> dict[str, Any]:
     return sample_intraday_prices(x_import_secret=PRICE_IMPORT_SECRET)
+
+
+@router.get("/api/prices/extended")
+def extended_hours_prices(tickers: str = "") -> dict[str, Any]:
+    """The latest after-hours, overnight or pre-market trade for each ticker,
+    against its last official close. Empty during the regular session, when
+    the regular quotes already have the price (see backend/extended_quotes.py)."""
+    from backend.extended_quotes import extended_quotes, session_at
+
+    now = datetime.now(ZoneInfo("America/New_York"))
+    session = session_at(now)
+    wanted = [t for t in (normalize_ticker(raw) for raw in tickers.split(",")[:60]) if t]
+    quotes = {} if session == "regular" or not wanted else extended_quotes(wanted)
+    return {"session": session, "as_of": now.isoformat(timespec="seconds"), "quotes": quotes}

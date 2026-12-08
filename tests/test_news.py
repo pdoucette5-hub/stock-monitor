@@ -202,6 +202,24 @@ class NewsTests(unittest.TestCase):
         quotes = news.stored_quotes(["AMD", "NVDA"], "2026-12-01", history, samples)
         self.assertEqual(quotes, {"AMD": {"timestamp": 2, "close": 105.0, "previous_close": 100.0}})
 
+    def test_overnight_moves_use_extended_quotes_and_the_day_bar(self):
+        night = news.datetime(2026, 12, 8, 1, 0, tzinfo=news.MARKET_TZ)
+        extended = {
+            "AMD": {"ticker": "AMD", "price": 112.0, "close": 100.0, "change_pct": 12.0, "close_at": "2026-12-07T16:00:00-05:00", "traded_at": "2026-12-08T00:55:00-05:00"},
+            "NVDA": {"ticker": "NVDA", "price": 104.0, "close": 100.0, "change_pct": 4.0, "close_at": "2026-12-07T16:00:00-05:00", "traded_at": "2026-12-08T00:55:00-05:00"},
+            "ONEQ": {"ticker": "ONEQ", "price": 101.0, "close": 100.0, "change_pct": 1.0, "close_at": None, "traded_at": "2026-12-08T00:50:00-05:00"},
+        }
+        with mock.patch("backend.extended_quotes.extended_quotes", return_value=extended):
+            result = self._movers({}, now=night)
+        self.assertEqual(result["session"], "overnight")
+        # Beta 2: AMD's 12% is 10% beyond the Nasdaq (bar 5%); NVDA's 4% is 2%.
+        self.assertEqual([(m["ticker"], m["unexplained_pct"], m["session"]) for m in result["movers"]], [("AMD", 10.0, "overnight")])
+        body = news.IngestRequest.model_validate({"run": "moves", "tickers": {"AMD": {"move_check": {"move_pct": 12.0, "unexplained_pct": 10.0, "session": "overnight", "explanation": "Deal announced."}}}})
+        with mock.patch.object(news, "_now", return_value="2026-12-08T06:00:00+00:00"):
+            news.ingest_news(body, x_import_secret="s3cret")
+        with mock.patch("backend.extended_quotes.extended_quotes", return_value=extended):
+            self.assertEqual(self._movers({}, now=night.replace(hour=2))["movers"], [])
+
     def test_a_move_check_is_not_the_regular_run(self):
         self._check_move("AMD", 7.0, 6.0)
         self.assertNotIn("last_run_at", self.store["news_feed.json"])
