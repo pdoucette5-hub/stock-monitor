@@ -325,7 +325,7 @@ def sample_intraday_prices(
     result["extended_samples"] = extended_count
     # Fix any stored previous close that differs from the official one the
     # quotes report (all tickers), so Today's change starts from the real close.
-    corrections = _previous_close_corrections(samples)
+    corrections = _previous_close_corrections([sample for sample in samples if not sample.get("session")])
     if corrections:
         upsert_price_rows(corrections)
     result["corrected_closes"] = [f"{row['ticker']} {row['date']}" for row in corrections]
