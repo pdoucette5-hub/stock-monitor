@@ -634,7 +634,7 @@ function HoldingsSummary({ rows, history, benchmarkPoints, loadingBenchmark, ran
     if (!ready) return null
     const soldRows = Object.keys(state.soldHistory).map((ticker) => ({ ticker, shares: 0, price: null }))
     const stocks = periodGainFromHoldings([...stockRows, ...soldRows], { ...state.soldHistory, ...history }, state.trades)
-    return combinedPeriodGain(stocks, cashActivity(state.trades, state.cashStart, stocks?.startDate || since))
+    return combinedPeriodGain(stocks, cashActivity(state.trades, state.cashStart, stocks?.startDate || since, since))
   }, [ready, stockRows, history, state.trades, state.cashStart, state.soldHistory, since])
   const chartPoints = useMemo(() => oneRoundPerPoint((result?.series || []).map((point) => {
     if (point.key === '~') {

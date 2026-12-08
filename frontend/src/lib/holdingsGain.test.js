@@ -414,3 +414,21 @@ test('a sold stock with an older price window does not move the period start', (
   assert.equal(result.change, 200)
   assert.ok(Math.abs(result.percent - 200 / 15) < 1e-9)
 })
+
+test('cash ends the same whichever day after the balance date the period starts', () => {
+  const trades = {
+    AAA: [
+      { date: '2026-01-03', type: 'sell', shares: 10, price_per_share: 100, cash: 1000, account: 'X' },
+      { date: '2026-01-10', type: 'buy', shares: 5, price_per_share: 100, cash: -500, account: 'X' },
+    ],
+    BBB: [{ date: '2026-01-04', type: 'dividend', cash: 20, account: 'X' }],
+  }
+  const fromBalanceDate = cashActivity(trades, { X: 200 }, '2026-01-01')
+  const later = cashActivity(trades, { X: 200 }, '2026-01-05', '2026-01-01')
+  assert.equal(fromBalanceDate.end, 720)
+  assert.equal(later.end, 720)
+  assert.equal(later.start, 1220)
+  assert.equal(later.dividends, 0)
+  const earlier = cashActivity(trades, { X: 1220 }, '2026-01-01', '2026-01-05')
+  assert.equal(earlier.end, 720)
+})

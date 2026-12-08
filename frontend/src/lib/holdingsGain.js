@@ -390,8 +390,24 @@ export function periodGainFromHoldings(rows, history, trades) {
 // dividends received, and the new money added during the period.
 const TRANSFER_TYPES = new Set(['transfer_in', 'adjustment', 'transfer_out'])
 
-export function cashActivity(trades, cashStart, startDate) {
+//
+// cashStart is the balance at the end of `balancesAt` (the window's `since`),
+// which can be a few days before the period's startDate: the cash trades in
+// between are applied first, so the balance at the start, and so the ending
+// cash, are right whatever day the period starts.
+export function cashActivity(trades, cashStart, startDate, balancesAt = startDate) {
   const balances = { ...(cashStart || {}) }
+  const catchUp = []
+  for (const entries of Object.values(trades || {})) {
+    for (const trade of entries || []) {
+      const date = String(trade?.date || '').slice(0, 10)
+      const cash = Number(trade?.cash)
+      if (!date || date <= balancesAt || date > startDate || TRANSFER_TYPES.has(String(trade?.type || '').toLowerCase())) continue
+      if (Number.isFinite(cash) && cash !== 0) catchUp.push({ date, cash, account: trade.account || '' })
+    }
+  }
+  catchUp.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : (a.cash < 0) - (b.cash < 0)))
+  for (const event of catchUp) balances[event.account] = Math.max((Number(balances[event.account]) || 0) + event.cash, 0)
   const start = Object.values(balances).reduce((sum, value) => sum + (Number(value) || 0), 0)
   const events = []
   // Shares moved in from outside (e.g. a rollover) are money put in at their
@@ -412,7 +428,8 @@ export function cashActivity(trades, cashStart, startDate) {
         continue
       }
       const cash = Number(trade?.cash)
-      if (!date || date <= startDate || !Number.isFinite(cash) || cash === 0) continue
+      // Never before the balance date: cashStart already includes those.
+      if (!date || date <= startDate || date <= balancesAt || !Number.isFinite(cash) || cash === 0) continue
       events.push({ date, cash, account: trade.account || '', income: trade.type === 'dividend' || trade.type === 'interest' })
     }
   }
