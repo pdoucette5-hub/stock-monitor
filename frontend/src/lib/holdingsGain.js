@@ -235,6 +235,21 @@ export function isExtended(point) {
   return Boolean(point?.session && point.session !== 'regular')
 }
 
+// A row's gain for Today once the regular session is over: from the
+// period's start (the previous close) to the latest trustworthy price. After
+// the close that is the after-hours quote; before the open it is the move
+// since the last close. Thin quotes (spread over 1%) leave the official gain.
+export function latestRowGain(official, quote, beforeOpen) {
+  if (!quote?.liquid || !(Number(quote.price) > 0)) return official
+  const price = Number(quote.price)
+  if (beforeOpen) {
+    const close = Number(quote.close)
+    return close > 0 ? { amount: price - close, percent: ((price - close) / close) * 100, start: close, end: price } : official
+  }
+  if (!official || !(official.start > 0)) return official
+  return { amount: price - official.start, percent: ((price - official.start) / official.start) * 100, start: official.start, end: price }
+}
+
 export function localDate(now = new Date()) {
   const pad = (value) => String(value).padStart(2, '0')
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`

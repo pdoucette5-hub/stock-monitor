@@ -11,7 +11,7 @@ import {
   saveStockScenario, syncSheetTickers, refreshIntradayPrices, fetchExtendedPrices,
 } from '../lib/api'
 import { apiToForm, formToApi } from '../lib/scenarioForm'
-import { cashActivity, combinedPeriodGain, depositMatchedGain, gain, gainForRow, historyStartDate, isExtended, isRegularTime, latestSessionDate, marketSession, PERFORMANCE_MODES_FOR_FILTER, periodGainFromHoldings, localDate, SESSION_LABELS, summarizeHoldings, withPreviousClose } from '../lib/holdingsGain'
+import { cashActivity, combinedPeriodGain, depositMatchedGain, gain, gainForRow, historyStartDate, isExtended, isRegularTime, latestRowGain, latestSessionDate, marketSession, PERFORMANCE_MODES_FOR_FILTER, periodGainFromHoldings, localDate, SESSION_LABELS, summarizeHoldings, withPreviousClose } from '../lib/holdingsGain'
 import { useAuth } from '../auth/AuthContext'
 import { formatMoney } from '../lib/format'
 import { withEarnings } from '../lib/earningsOverlay'
@@ -473,10 +473,13 @@ export default function Holdings() {
   const beforeOpen = useMemo(() => range === '1d' && Boolean(sessionDay) && !usMarketOpen()
     && Object.values(history).some((points) => (points || []).some((point) => point?.date === sessionDay && isExtended(point)))
     && !Object.values(history).some((points) => (points || []).some((point) => point?.date === sessionDay && point?.timestamp != null && !isExtended(point))), [range, history, sessionDay])
+  // Today outside the regular session: each row runs to its latest liquid
+  // quote (after hours, overnight, pre-market), so a move after the close
+  // shows at once instead of waiting for the next trading day.
   const rowGainFor = (row) => {
-    const quote = extended[row?.ticker]
-    if (beforeOpen && quote?.liquid && quote.close > 0) return { amount: quote.price - quote.close, percent: quote.change_pct, start: quote.close, end: quote.price }
-    return gainForRow(row, gainHistory[row?.ticker] || history[row?.ticker] || [], range)
+    const official = gainForRow(row, gainHistory[row?.ticker] || history[row?.ticker] || [], range)
+    if (range !== '1d' || usMarketOpen()) return official
+    return latestRowGain(official, extended[row?.ticker], beforeOpen)
   }
   const selected = rows.find((row) => row.ticker === ticker); const points = history[ticker] || []; const selectedGain = selected ? rowGainFor(selected) : null
   const selectTicker = (nextTicker) => {
@@ -709,7 +712,8 @@ function HoldingsSummary({ rows, history, benchmarkPoints, benchmarkAll, beforeO
     ? depositMatchedGain(benchmarkPoints, { startDate: result.startDate, startAmount: (result.startValue || 0) + (result.cashStart || 0), deposits: result.deposits })
     : null, [benchmarkPoints, result])
   const cash = result?.cashEnd ?? null
-  const totalValue = stockValue + (cash || 0)
+  // Outside the regular session the total runs on to the latest prices too.
+  const totalValue = stockValue + (cash || 0) + (extendedMove?.amount || 0)
   // Forecast lines for the total: each holding's value compounds at its own
   // scenario CAGR and they are added up, so larger positions weigh more.
   // Cash and holdings without a forecast stay flat.
@@ -737,10 +741,12 @@ function HoldingsSummary({ rows, history, benchmarkPoints, benchmarkAll, beforeO
   const error = state.key === key ? state.error : null
   // Before the open the headline is the move since the last close (see
   // beforeOpen); the official value it starts from is shown under it.
+  // After the close it is the day's official gain plus the move since.
   const early = Boolean(beforeOpen && extendedMove)
-  const change = early ? extendedMove.amount : result?.change ?? null
-  const changePercent = early ? extendedMove.percent : result?.percent
-  const shownBenchmark = early ? (() => { const spy = gain(benchmarkAll || []); return spy ? { percent: spy.percent } : null })() : benchmarkGain
+  const late = Boolean(!early && extendedMove && result?.change != null)
+  const change = early ? extendedMove.amount : late ? result.change + extendedMove.amount : result?.change ?? null
+  const changePercent = early ? extendedMove.percent : late && result.invested > 0 ? (change / result.invested) * 100 : result?.percent
+  const shownBenchmark = early || late ? (() => { const spy = gain(benchmarkAll || []); return spy ? { percent: spy.percent } : null })() : benchmarkGain
   const tone = change == null ? 'text-slate-500' : change >= 0 ? 'text-emerald-600' : 'text-red-600'
   const note = !modes ? 'Gain / loss is not available for hidden holdings.' : error ? `Gain / loss unavailable: ${error}` : null
   return <section aria-label="Holdings summary" className="mb-3 rounded-2xl border border-slate-200 bg-white px-5 py-4 shadow-sm">
@@ -748,7 +754,7 @@ function HoldingsSummary({ rows, history, benchmarkPoints, benchmarkAll, beforeO
     <div className="grid gap-x-6 gap-y-4 md:grid-cols-[230px_minmax(0,1fr)]">
     <div className="flex flex-col justify-center gap-5">
       <div><div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Total value</div><div className="text-2xl font-black text-slate-950">{formatMoney(totalValue)}</div>{cash != null && <div className="text-[11px] text-slate-500">incl. {formatMoney(cash)} cash</div>}</div>
-      <div><div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{early ? `${extendedMove.label} · since the close` : `Gain / loss · ${rangeLabel}`}</div><div className={`text-2xl font-black ${tone}`}>{!modes ? '—' : loading ? '…' : change == null ? '—' : `${change >= 0 ? '+' : ''}${formatMoney(change)}`}<span className="ml-2 whitespace-nowrap text-base font-bold">{modes && !loading && result ? percent(changePercent, 2) : ''}</span></div><div className="mt-1 text-xs text-slate-500" title={early ? 'The S&P 500 (SPY) since the same close, at the middle of its bid and ask' : 'What the same money would have made in the S&P 500 (SPY, price only): your value at the start of the period and each deposit buy SPY on the same day'}>{early ? 'S&P 500' : 'S&P 500, same deposits'} <span className={`font-bold ${shownBenchmark ? shownBenchmark.percent >= 0 ? 'text-emerald-600' : 'text-red-600' : ''}`}>{shownBenchmark ? percent(shownBenchmark.percent, 2) : loadingBenchmark || loading ? '…' : '—'}</span>{shownBenchmark && modes && !loading && result && Number.isFinite(changePercent) && <span title="Your gain minus the S&P 500's, in percentage points"> · you {changePercent - shownBenchmark.percent >= 0 ? '+' : '−'}{Math.abs(changePercent - shownBenchmark.percent).toFixed(2)} pts</span>}</div>{early ? <div className="mt-1 text-xs text-slate-500" title="Large stocks at the middle of their bid and ask; stocks with a spread over 1% stay at their close. The official day starts at the 9:30 AM New York open.">From the official close of {formatMoney(extendedMove.official)}</div> : extendedMove && <div className="mt-1 text-xs text-slate-500" title="Large stocks at the middle of their bid and ask, against the last official close. Stocks with a spread over 1% stay at their close. Not part of the day's gain or the total value.">{extendedMove.label} since the close <span className={`font-bold ${extendedMove.amount >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>{extendedMove.amount >= 0 ? '+' : '−'}{formatMoney(Math.abs(extendedMove.amount))} ({extendedMove.percent >= 0 ? '+' : ''}{extendedMove.percent.toFixed(2)}%)</span></div>}</div>
+      <div><div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{early ? `${extendedMove.label} · since the close` : `Gain / loss · ${rangeLabel}`}</div><div className={`text-2xl font-black ${tone}`}>{!modes ? '—' : loading ? '…' : change == null ? '—' : `${change >= 0 ? '+' : ''}${formatMoney(change)}`}<span className="ml-2 whitespace-nowrap text-base font-bold">{modes && !loading && result ? percent(changePercent, 2) : ''}</span></div><div className="mt-1 text-xs text-slate-500" title={early || late ? `The S&P 500 (SPY) ${early ? 'since the same close' : 'over the same day, including after hours'}, at the middle of its bid and ask` : 'What the same money would have made in the S&P 500 (SPY, price only): your value at the start of the period and each deposit buy SPY on the same day'}>{early || late ? 'S&P 500' : 'S&P 500, same deposits'} <span className={`font-bold ${shownBenchmark ? shownBenchmark.percent >= 0 ? 'text-emerald-600' : 'text-red-600' : ''}`}>{shownBenchmark ? percent(shownBenchmark.percent, 2) : loadingBenchmark || loading ? '…' : '—'}</span>{shownBenchmark && modes && !loading && result && Number.isFinite(changePercent) && <span title="Your gain minus the S&P 500's, in percentage points"> · you {changePercent - shownBenchmark.percent >= 0 ? '+' : '−'}{Math.abs(changePercent - shownBenchmark.percent).toFixed(2)} pts</span>}</div>{early ? <div className="mt-1 text-xs text-slate-500" title="Large stocks at the middle of their bid and ask; stocks with a spread over 1% stay at their close. The official day starts at the 9:30 AM New York open.">From the official close of {formatMoney(extendedMove.official)}</div> : extendedMove && <div className="mt-1 text-xs text-slate-500" title="Included in the gain and the total value above. Large stocks at the middle of their bid and ask, against the official close; stocks with a spread over 1% stay at their close.">At the close {result?.change != null ? `${result.change >= 0 ? '+' : '−'}${formatMoney(Math.abs(result.change))}` : '—'} · {extendedMove.label.toLowerCase()} <span className={`font-bold ${extendedMove.amount >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>{extendedMove.amount >= 0 ? '+' : '−'}{formatMoney(Math.abs(extendedMove.amount))} ({extendedMove.percent >= 0 ? '+' : ''}{extendedMove.percent.toFixed(2)}%)</span></div>}</div>
       <div className="text-xs text-slate-500"><div>{filterLabel} · {rows.length} positions</div>{liveUpdatedAt && <div>Live · updated {liveUpdatedAt.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</div>}{note && <div>{note}</div>}</div>
     </div>
     <div className="min-w-0">{loading ? <div className="flex h-64 items-center justify-center text-sm text-slate-500">Loading…</div> : <Chart points={chartPoints} positive={(change ?? 0) >= 0} compact fill heightClass="h-64" label="Portfolio value over the period" empty="No price history for this period." projections={projections} projectUntil={projectUntil} logScale={forecastPrefs.log} />}</div>
