@@ -313,14 +313,11 @@ def sample_intraday_prices(
                     errors[ticker] = str(exc)
     extended_count = 0
     if take_extended:
-        # Only liquid quotes (spread within 1%), and only fresh ones: a thin
-        # stock stays at its close on the chart until it trades for real.
+        # Every stock's latest price (see extended_quotes), stamped now: the
+        # quote is from after the last close, even if the stock has not
+        # traded since an earlier session.
         for ticker, quote in extended_quotes(tickers).items():
-            try:
-                fresh = (now - datetime.fromisoformat(quote["traded_at"])).total_seconds() <= 3600
-            except (KeyError, TypeError, ValueError):
-                fresh = False
-            if quote.get("liquid") and fresh and quote.get("session") == session:
+            if quote.get("price"):
                 samples.append({"ticker": ticker, "timestamp": int(now.timestamp()), "close": quote["price"], "session": session})
                 extended_count += 1
 

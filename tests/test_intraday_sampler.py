@@ -1,4 +1,4 @@
-"""The sampler outside the regular session: Nasdaq quotes, liquid ones only."""
+"""The sampler outside the regular session: every stock's Nasdaq quote."""
 
 import unittest
 from datetime import datetime
@@ -35,15 +35,15 @@ class SamplerTests(unittest.TestCase):
             result = prices.sample_intraday_prices(x_import_secret="s")
         return result, stored["samples"], corrections
 
-    def test_after_hours_samples_liquid_quotes_and_leaves_them_out_of_close_fixes(self):
-        traded = "2026-12-08T17:00:00-05:00"
+    def test_after_hours_samples_every_quote_and_leaves_them_out_of_close_fixes(self):
         quotes = {
-            "MU": {"price": 101.5, "liquid": True, "session": "after_hours", "traded_at": traded},
-            "VENU": {"price": 1.0, "liquid": False, "session": "after_hours", "traded_at": traded},
+            "MU": {"price": 101.5, "liquid": True, "session": "after_hours", "traded_at": "2026-12-08T17:00:00-05:00"},
+            # Thin and not traded for a while: still its latest price.
+            "VENU": {"price": 1.0, "liquid": False, "session": "after_hours", "traded_at": "2026-12-08T16:20:00-05:00"},
         }
         result, samples, corrections = self.run_at(17, 0, quotes)
         self.assertEqual(result["session"], "after_hours")
-        self.assertEqual([(s["ticker"], s["close"], s.get("session")) for s in samples], [("MU", 101.5, "after_hours")])
+        self.assertEqual(sorted((s["ticker"], s["close"], s.get("session")) for s in samples), [("MU", 101.5, "after_hours"), ("VENU", 1.0, "after_hours")])
         self.assertTrue(all(quote.get("previous_close") is not None for call in corrections.call_args_list for quote in call.args[0]))
 
     def test_right_after_the_close_takes_the_official_close_too(self):

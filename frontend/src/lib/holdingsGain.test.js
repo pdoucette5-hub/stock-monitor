@@ -474,8 +474,8 @@ test('latestRowGain measures from the last close before the open', () => {
   assert.ok(Math.abs(result.amount + 3) < 1e-9)
 })
 
-test('latestRowGain keeps the official gain for thin or missing quotes', () => {
+test('latestRowGain treats thin quotes like any other and keeps the official gain without one', () => {
   const official = { amount: 2, percent: 2, start: 100, end: 102 }
-  assert.equal(latestRowGain(official, { price: 120, close: 102, liquid: false }, false), official)
+  assert.equal(latestRowGain(official, { price: 120, close: 102, liquid: false }, false).end, 120)
   assert.equal(latestRowGain(official, null, false), official)
 })

@@ -15,11 +15,13 @@ trade and secondaryData holds the last official close ("Closed at Dec 7, 2026
 
 Outside the session the last trade can be a few shares far from the market
 (seen Dec 8, 2026: META last $684 with a $657/$658 quote; VENU -5% on 626
-shares). So a stock's price is the midpoint of its bid and ask when that
-spread is at most 1% (large stocks are quoted within 0.01-0.2% after hours),
-and the stock counts as liquid. With a wider spread, or no quote, the price
-is the last trade and `liquid` is false: shown as thin, and left out of the
-Today chart and the move checks.
+shares), and a small stock's quote can be far wider than any trade (VENU
+$1.10 last with bid and ask 47% apart, so the midpoint was 12% off). So every
+stock's price is its last trade kept within the current bid and ask: a stray
+print is pulled back to the quote, and a wide quote does not invent a move.
+With no quote it is the last trade. `liquid` marks a spread of at most 1%
+(large stocks are quoted within 0.01-0.2% after hours); only the move checks
+use it, so a wide quote on a small stock does not raise an alert.
 """
 
 from __future__ import annotations
@@ -97,7 +99,7 @@ def parse_quote(ticker: str, data: dict[str, Any]) -> dict[str, Any] | None:
         bid = ask = 0.0
     spread_pct = round((ask - bid) / ((ask + bid) / 2) * 100, 2) if bid > 0 and ask >= bid else None
     liquid = spread_pct is not None and spread_pct <= MAX_SPREAD_PCT
-    price = round((bid + ask) / 2, 4) if liquid else last
+    price = round(min(max(last, bid), ask), 4) if spread_pct is not None else last
     session = session_at(traded_at)
     if session not in SESSION_LABELS:
         return None

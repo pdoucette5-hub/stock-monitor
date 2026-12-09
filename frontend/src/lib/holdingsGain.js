@@ -238,9 +238,9 @@ export function isExtended(point) {
 // A row's gain for Today once the regular session is over: from the
 // period's start (the previous close) to the latest trustworthy price. After
 // the close that is the after-hours quote; before the open it is the move
-// since the last close. Thin quotes (spread over 1%) leave the official gain.
+// since the last close. Every stock is treated the same (see extended_quotes).
 export function latestRowGain(official, quote, beforeOpen) {
-  if (!quote?.liquid || !(Number(quote.price) > 0)) return official
+  if (!(Number(quote?.price) > 0)) return official
   const price = Number(quote.price)
   if (beforeOpen) {
     const close = Number(quote.close)

@@ -155,7 +155,7 @@ def trading_day_prices(tickers: list[str]) -> dict[str, Any]:
     """Today's chart: every sample of the latest trading day, from the
     overnight session (9 PM the evening before) through pre-market, the
     regular session and after hours (to 8 PM). Extended-hours samples carry
-    `session` and come only from liquid quotes (see extended_quotes); a
+    `session` (see extended_quotes); a
     sample outside the regular session without one (VENU's Nasdaq trade) is
     left out. Each sample's `date` is its trading day.
 

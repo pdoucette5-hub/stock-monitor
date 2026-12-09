@@ -49,13 +49,17 @@ class ParseTests(unittest.TestCase):
     def test_a_tight_quote_prices_at_the_midpoint(self):
         # The last trade was a stray print far from the market.
         parsed = eq.parse_quote("AMD", quote("684.26", "Dec 8, 2026 4:45 PM ET", "650.00", "Dec 8, 2026 4:00 PM ET", bid="657.00", ask="658.00"))
-        self.assertEqual((parsed["price"], parsed["last_trade"], parsed["liquid"]), (657.5, 684.26, True))
-        self.assertEqual(parsed["change_pct"], 1.15)
+        self.assertEqual((parsed["price"], parsed["last_trade"], parsed["liquid"]), (658.0, 684.26, True))
+        self.assertEqual(parsed["change_pct"], 1.23)
 
-    def test_a_wide_spread_is_thin(self):
-        parsed = eq.parse_quote("AMD", quote("1.10", "Dec 8, 2026 4:45 PM ET", "1.16", "Dec 8, 2026 4:00 PM ET", bid="1.05", ask="1.13"))
-        self.assertEqual((parsed["price"], parsed["liquid"], parsed["spread_pct"]), (1.1, False, 7.34))
-        self.assertFalse(eq.parse_quote("AMD", quote("1.10", "Dec 8, 2026 4:45 PM ET", "1.16", "Dec 8, 2026 4:00 PM ET"))["liquid"])
+    def test_a_wide_spread_keeps_the_last_trade_inside_the_quote(self):
+        # VENU, Dec 8: the midpoint would be 12% above any trade.
+        parsed = eq.parse_quote("VENU", quote("1.10", "Dec 8, 2026 4:45 PM ET", "1.10", "Dec 8, 2026 4:00 PM ET", bid="0.962", ask="1.50"))
+        self.assertEqual((parsed["price"], parsed["liquid"], parsed["change_pct"]), (1.1, False, 0.0))
+
+    def test_no_quote_uses_the_last_trade(self):
+        parsed = eq.parse_quote("AMD", quote("1.10", "Dec 8, 2026 4:45 PM ET", "1.16", "Dec 8, 2026 4:00 PM ET"))
+        self.assertEqual((parsed["price"], parsed["liquid"], parsed["spread_pct"]), (1.1, False, None))
 
 
 if __name__ == "__main__":
