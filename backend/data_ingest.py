@@ -153,10 +153,9 @@ def _finnhub_get(endpoint: str, params: dict):
         raise ValueError("Missing FINNHUB_API_KEY environment variable")
 
     url = f"{FINNHUB_BASE}/{endpoint}"
-    merged = dict(params)
-    merged["token"] = FINNHUB_API_KEY
-
-    r = requests.get(url, params=merged, timeout=20)
+    # The key goes in a header, not the URL: request errors quote the URL,
+    # and those messages reach API responses and logs.
+    r = requests.get(url, params=params, headers={"X-Finnhub-Token": FINNHUB_API_KEY}, timeout=20)
     r.raise_for_status()
     return r.json()
 

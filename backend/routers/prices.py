@@ -203,7 +203,9 @@ def _finnhub_quote(ticker: str) -> dict[str, Any]:
         raise ValueError("INTRADAY_FINNHUB_API_KEY is not configured")
     response = requests.get(
         "https://finnhub.io/api/v1/quote",
-        params={"symbol": ticker, "token": INTRADAY_FINNHUB_API_KEY},
+        params={"symbol": ticker},
+        # In a header, not the URL, so error messages never carry the key.
+        headers={"X-Finnhub-Token": INTRADAY_FINNHUB_API_KEY},
         timeout=20,
     )
     response.raise_for_status()
