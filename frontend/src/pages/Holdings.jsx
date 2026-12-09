@@ -11,7 +11,7 @@ import {
   saveStockScenario, syncSheetTickers, refreshIntradayPrices, fetchExtendedPrices,
 } from '../lib/api'
 import { apiToForm, formToApi } from '../lib/scenarioForm'
-import { cashActivity, combinedPeriodGain, depositMatchedGain, gain, gainForRow, historyStartDate, isExtended, isRegularTime, latestRowGain, latestSessionDate, marketSession, PERFORMANCE_MODES_FOR_FILTER, periodGainFromHoldings, localDate, SESSION_LABELS, summarizeHoldings, withPreviousClose } from '../lib/holdingsGain'
+import { cashActivity, combinedPeriodGain, depositMatchedGain, gain, gainForRow, historyStartDate, isExtended, isRegularTime, latestSessionDate, marketSession, PERFORMANCE_MODES_FOR_FILTER, periodGainFromHoldings, localDate, SESSION_LABELS, summarizeHoldings, withPreviousClose } from '../lib/holdingsGain'
 import { useAuth } from '../auth/AuthContext'
 import { formatMoney } from '../lib/format'
 import { withEarnings } from '../lib/earningsOverlay'
@@ -332,6 +332,14 @@ export default function Holdings() {
   const [filter, setFilter] = useState('managed')
   const [ticker, setTicker] = useState(''); const [range, setRange] = useState('1y'); const [history, setHistory] = useState({})
   const [livePrices, setLivePrices] = useState({}); const [liveUpdatedAt, setLiveUpdatedAt] = useState(null)
+  // Each stock's after-hours, overnight or pre-market quote, while the market is closed.
+  const [extended, setExtended] = useState({})
+  const closedQuotes = useMemo(() => usMarketOpen() ? null : extended, [extended])
+  const latestPrices = useMemo(() => {
+    const prices = { ...livePrices }
+    for (const [symbol, quote] of Object.entries(closedQuotes || {})) if (Number(quote?.price) > 0) prices[symbol] = Number(quote.price)
+    return prices
+  }, [livePrices, closedQuotes])
   // Today: each stock's previous official close, from the intraday samples.
   const [prevCloses, setPrevCloses] = useState({})
   const [loadingHistory, setLoadingHistory] = useState(false); const [modal, setModal] = useState(false)
@@ -370,8 +378,11 @@ export default function Holdings() {
     let source = filter === 'hidden'
       ? (view?.portfolio || []).filter((row) => row.show_in_holdings === false)
       : (view?.portfolio || []).filter((row) => row.show_in_holdings !== false)
-    // Today: the latest intraday sample is the current price (see the auto refresh below).
-    if (range === '1d') source = source.map((row) => livePrices[row.ticker] ? { ...row, price: livePrices[row.ticker], market_value: Number.isFinite(Number(row.shares)) ? Number(row.shares) * livePrices[row.ticker] : row.market_value } : row)
+    // Every range prices each stock at its latest price, so the total value
+    // is the same whichever range is shown: in the session the latest
+    // intraday sample, outside it the latest extended-hours quote (see the
+    // auto refreshes below).
+    source = source.map((row) => latestPrices[row.ticker] ? { ...row, price: latestPrices[row.ticker], market_value: Number.isFinite(Number(row.shares)) ? Number(row.shares) * latestPrices[row.ticker] : row.market_value } : row)
     const requestedTicker = searchParams.get('ticker')?.trim().toUpperCase()
     const requestedWatchlistRow = (view?.watchlist || []).find((row) => row.ticker === requestedTicker)
     if (requestedWatchlistRow && !source.some((row) => row.ticker === requestedTicker)) {
@@ -379,7 +390,7 @@ export default function Holdings() {
     }
     if (!full) return source
     return source.map((row) => { const shares = sharesFor(row, filter); return { ...row, total_shares: row.shares, shares, average_cost_per_share: averageCostFor(row, filter), market_value: Number.isFinite(Number(row.price)) ? shares * Number(row.price) : null } }).filter((row) => filter === 'all' || Number(row.shares) > 0 || Number(row.total_shares || 0) <= 0)
-  }, [filter, full, searchParams, view, range, livePrices])
+  }, [filter, full, searchParams, view, latestPrices])
   useEffect(() => {
     if (!rows.length) return setTicker('')
     if (rows.some((row) => row.ticker === ticker)) return
@@ -389,7 +400,6 @@ export default function Holdings() {
   // Reload price history only when the tickers change, not when a live price
   // update gives the rows new prices (that would bring back cached history).
   const tickerList = useMemo(() => rows.map((row) => row.ticker).join(','), [rows])
-  const [extended, setExtended] = useState({})
   // Price requests also fetch the benchmark.
   const fetchList = useMemo(() => [...new Set([...tickerList.split(','), ...INDEX_TICKERS])].filter(Boolean), [tickerList])
   useEffect(() => {
@@ -408,7 +418,7 @@ export default function Holdings() {
   // price sample every 5 minutes and reload today's prices, so the summary
   // and charts keep up. The latest sample becomes each stock's price.
   useEffect(() => {
-    if (range !== '1d' || !full || !tickerList) return undefined
+    if (!full || !tickerList) return undefined
     let cancelled = false
     const update = async () => {
       if (document.hidden || !usMarketOpen()) return
@@ -423,7 +433,9 @@ export default function Holdings() {
           const last = (points || []).filter((point) => point?.timestamp != null && Number(point.close) > 0 && !isExtended(point)).at(-1)
           if (last) latest[symbol] = Number(last.close)
         }
-        setHistory(series); setPrevCloses(result?.previous_close || {}); setLivePrices(latest); setLiveUpdatedAt(new Date())
+        // Other ranges keep their own history and take only the prices.
+        if (range === '1d') { setHistory(series); setPrevCloses(result?.previous_close || {}) }
+        setLivePrices(latest); setLiveUpdatedAt(new Date())
       } catch {
         // Keep showing the last good prices; the next update tries again.
       }
@@ -472,14 +484,8 @@ export default function Holdings() {
   const beforeOpen = useMemo(() => range === '1d' && Boolean(sessionDay) && !usMarketOpen()
     && Object.values(history).some((points) => (points || []).some((point) => point?.date === sessionDay && isExtended(point)))
     && !Object.values(history).some((points) => (points || []).some((point) => point?.date === sessionDay && point?.timestamp != null && !isExtended(point))), [range, history, sessionDay])
-  // Today outside the regular session: each row runs to its latest liquid
-  // quote (after hours, overnight, pre-market), so a move after the close
-  // shows at once instead of waiting for the next trading day.
-  const rowGainFor = (row) => {
-    const official = gainForRow(row, gainHistory[row?.ticker] || history[row?.ticker] || [], range)
-    if (range !== '1d' || usMarketOpen()) return official
-    return latestRowGain(official, extended[row?.ticker], beforeOpen)
-  }
+  // Each row runs to its latest price (see rows), in the session or out.
+  const rowGainFor = (row) => gainForRow(row, gainHistory[row?.ticker] || history[row?.ticker] || [], range)
   const selected = rows.find((row) => row.ticker === ticker); const points = history[ticker] || []; const selectedGain = selected ? rowGainFor(selected) : null
   const selectTicker = (nextTicker) => {
     setTicker(nextTicker)
@@ -602,7 +608,7 @@ export default function Holdings() {
   }
 
   return <div className="mx-auto w-full max-w-[1600px] px-4 py-3 lg:px-6"><header className="mb-3 flex flex-wrap items-center justify-between gap-3"><h1 className="text-2xl font-bold tracking-tight text-slate-950">Holdings</h1><div className="flex items-center gap-2"><button type="button" onClick={updatePrices} disabled={loading || loadingHistory} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60">{loading || loadingHistory ? 'Updating…' : 'Update prices'}</button><button onClick={() => setAddOpen((v) => !v)} className="rounded-lg bg-slate-950 px-4 py-2 text-xs font-semibold text-white">+ Add holding</button><div className="relative"><button type="button" aria-label="More holdings actions" aria-expanded={maintenanceMenu} onClick={() => setMaintenanceMenu((v) => !v)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-lg leading-none text-slate-700">…</button>{maintenanceMenu && <div className="absolute right-0 top-11 z-30 w-52 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-xl">{full && <button type="button" onClick={() => { setMaintenanceMenu(false); sync() }} disabled={syncing} className="block w-full px-4 py-2 text-left text-sm hover:bg-slate-50 disabled:opacity-60">{syncing ? 'Syncing sheet…' : 'Sync Google Sheet'}</button>}{full && <button type="button" onClick={() => { setMaintenanceMenu(false); refreshEarnings() }} disabled={refreshingEarnings} className="block w-full px-4 py-2 text-left text-sm hover:bg-slate-50 disabled:opacity-60">{refreshingEarnings ? 'Refreshing earnings…' : 'Refresh earnings'}</button>}</div>}</div></div></header>
-    {full && rows.length > 0 && <HoldingsSummary rows={rows} history={summaryHistory} benchmarkPoints={benchmarkPoints} benchmarkAll={gainHistory[BENCHMARK]} beforeOpen={beforeOpen} loadingBenchmark={loadingHistory} range={range} setRange={setRange} filter={filter} view={view} liveUpdatedAt={range === '1d' ? liveUpdatedAt : null} sessionDay={sessionDay} forecastPrefs={forecastPrefs} updateForecastPrefs={updateForecastPrefs} />}
+    {full && rows.length > 0 && <HoldingsSummary rows={rows} history={summaryHistory} benchmarkPoints={benchmarkPoints} benchmarkAll={gainHistory[BENCHMARK]} beforeOpen={beforeOpen} quotes={closedQuotes} loadingBenchmark={loadingHistory} range={range} setRange={setRange} filter={filter} view={view} liveUpdatedAt={range === '1d' ? liveUpdatedAt : null} sessionDay={sessionDay} forecastPrefs={forecastPrefs} updateForecastPrefs={updateForecastPrefs} />}
     {(error || formError) && <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{formError || error}</div>}
     {message && <div role="status" className="mb-4 flex justify-between rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900"><span>{message}</span><button onClick={() => setMessage(null)}>×</button></div>}
     {addOpen && <form onSubmit={add} className="mb-4 flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm"><label className="text-xs font-medium text-slate-600">Ticker<input autoFocus value={newTicker} onChange={(e) => setNewTicker(e.target.value.toUpperCase())} className={`mt-1 block w-32 ${inputClass}`} /></label><label className="text-xs font-medium text-slate-600">Shares<input type="number" min="0" step=".01" value={newShares} onChange={(e) => setNewShares(e.target.value)} className={`mt-1 block w-32 ${inputClass}`} /></label><button className="rounded-lg bg-slate-950 px-4 py-2 text-sm font-semibold text-white">Add</button><button type="button" onClick={() => setAddOpen(false)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm">Cancel</button></form>}
@@ -639,7 +645,7 @@ function IndexCharts({ history, range, loading }) {
 // price move (see periodGainFromHoldings). Trades in the period come from the
 // transaction history, so buying and selling is never counted as gain. Follows
 // the period buttons and the holdings filter.
-function HoldingsSummary({ rows, history, benchmarkPoints, benchmarkAll, beforeOpen, loadingBenchmark, range, setRange, filter, view, liveUpdatedAt, sessionDay, forecastPrefs, updateForecastPrefs }) {
+function HoldingsSummary({ rows, history, benchmarkPoints, benchmarkAll, beforeOpen, quotes, loadingBenchmark, range, setRange, filter, view, liveUpdatedAt, sessionDay, forecastPrefs, updateForecastPrefs }) {
   const stockRows = useMemo(() => rows.filter((row) => !NON_SECURITIES.has(row.ticker)), [rows])
   const stockValue = useMemo(() => summarizeHoldings(stockRows, history, range).totalValue, [stockRows, history, range])
   const modes = PERFORMANCE_MODES_FOR_FILTER[filter]
@@ -676,11 +682,10 @@ function HoldingsSummary({ rows, history, benchmarkPoints, benchmarkAll, beforeO
     return combinedPeriodGain(stocks, cashActivity(state.trades, state.cashStart, stocks?.startDate || since, since))
   }, [ready, stockRows, history, state.trades, state.cashStart, state.soldHistory, since])
   // Today after the close, overnight or before the open: the line runs on
-  // with the extended-hours samples (dashed), so the official "now" point,
-  // which would pull it back to the close, is left off the chart.
+  // with the extended-hours samples (dashed) to "now", at the latest prices.
   const lastStamp = Math.max(0, ...(result?.series || []).map((item) => Number(item.key.split('T')[1]) || 0))
   const extendedNow = range === '1d' && lastStamp > 0 && !isRegularTime(lastStamp)
-  const chartPoints = useMemo(() => oneRoundPerPoint((result?.series || []).filter((point) => !(extendedNow && point.key === '~')).map((point) => {
+  const chartPoints = useMemo(() => oneRoundPerPoint((result?.series || []).map((point) => {
     if (point.key === '~') {
       // "Now" is the latest live update (or the page load), kept just after
       // the last sample: never before it, which would bend the line back on
@@ -693,26 +698,28 @@ function HoldingsSummary({ rows, history, benchmarkPoints, benchmarkAll, beforeO
     }
     const [day, stamp] = point.key.split('T')
     return { date: day, timestamp: stamp ? Number(stamp) : null, close: point.value, label: range === '1d' && !stamp ? 'Prev close' : undefined, extended: range === '1d' && Boolean(stamp) && !isRegularTime(Number(stamp)) }
-  })), [result, range, state.loadedAt, liveUpdatedAt, sessionDay, extendedNow])
-  // How far the extended-hours prices are from the official ones (the last
-  // close), for the line under the day's gain.
+  })), [result, range, state.loadedAt, liveUpdatedAt, sessionDay])
+  const cash = result?.cashEnd ?? null
+  // The same in every range: each stock at its latest price, plus cash.
+  const totalValue = stockValue + (cash || 0)
+  // How far the latest prices are from the last official close, for the
+  // line under Today's gain: each stock's quote against its close.
   const extendedMove = useMemo(() => {
-    if (!extendedNow) return null
-    // After the close: from today's official close (the "now" value). Before
-    // the open: from the previous close, where the chart starts.
-    const official = beforeOpen ? chartPoints[0]?.close : (result?.series || []).find((point) => point.key === '~')?.value
-    const latest = chartPoints.at(-1)?.close
-    if (!(official > 0) || !Number.isFinite(latest)) return null
-    return { label: SESSION_LABELS[marketSession(new Date(lastStamp * 1000))] || 'Extended hours', official, amount: latest - official, percent: ((latest - official) / official) * 100 }
-  }, [extendedNow, beforeOpen, result, chartPoints, lastStamp])
+    if (!extendedNow || !quotes) return null
+    let amount = 0
+    for (const row of stockRows) {
+      const quote = quotes[row.ticker]
+      if (Number(quote?.price) > 0 && Number(quote?.close) > 0 && Number(row.shares) > 0) amount += Number(row.shares) * (Number(quote.price) - Number(quote.close))
+    }
+    const official = totalValue - amount
+    if (!(official > 0)) return null
+    return { label: SESSION_LABELS[marketSession(new Date())] || 'Extended hours', official, amount, percent: (amount / official) * 100 }
+  }, [extendedNow, quotes, stockRows, totalValue])
   // The S&P 500 with the same money: the portfolio's start value and each
   // deposit buy SPY on the same days (see depositMatchedGain).
   const benchmarkGain = useMemo(() => result?.startDate
     ? depositMatchedGain(benchmarkPoints, { startDate: result.startDate, startAmount: (result.startValue || 0) + (result.cashStart || 0), deposits: result.deposits })
     : null, [benchmarkPoints, result])
-  const cash = result?.cashEnd ?? null
-  // Outside the regular session the total runs on to the latest prices too.
-  const totalValue = stockValue + (cash || 0) + (extendedMove?.amount || 0)
   // Forecast lines for the total: each holding's value compounds at its own
   // scenario CAGR and they are added up, so larger positions weigh more.
   // Cash and holdings without a forecast stay flat.
@@ -738,13 +745,14 @@ function HoldingsSummary({ rows, history, benchmarkPoints, benchmarkAll, beforeO
   const filterLabel = Object.fromEntries(FILTERS)[filter] || 'All'
   const loading = Boolean(modes) && (!since || (state.key === key ? state.loading : true))
   const error = state.key === key ? state.error : null
-  // Before the open the headline is the move since the last close (see
-  // beforeOpen); the official value it starts from is shown under it.
-  // After the close it is the day's official gain plus the move since.
+  // The headline runs to the latest prices. Before the open that is the
+  // move since the last close (see beforeOpen), with the official value it
+  // starts from under it; after the close, the day's gain with the part
+  // since the close under it.
   const early = Boolean(beforeOpen && extendedMove)
   const late = Boolean(!early && extendedMove && result?.change != null)
-  const change = early ? extendedMove.amount : late ? result.change + extendedMove.amount : result?.change ?? null
-  const changePercent = early ? extendedMove.percent : late && result.invested > 0 ? (change / result.invested) * 100 : result?.percent
+  const change = result?.change ?? null
+  const changePercent = result?.percent
   const shownBenchmark = early || late ? (() => { const spy = gain(benchmarkAll || []); return spy ? { percent: spy.percent } : null })() : benchmarkGain
   const tone = change == null ? 'text-slate-500' : change >= 0 ? 'text-emerald-600' : 'text-red-600'
   const note = !modes ? 'Gain / loss is not available for hidden holdings.' : error ? `Gain / loss unavailable: ${error}` : null
@@ -753,7 +761,7 @@ function HoldingsSummary({ rows, history, benchmarkPoints, benchmarkAll, beforeO
     <div className="grid gap-x-6 gap-y-4 md:grid-cols-[230px_minmax(0,1fr)]">
     <div className="flex flex-col justify-center gap-5">
       <div><div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Total value</div><div className="text-2xl font-black text-slate-950">{formatMoney(totalValue)}</div>{cash != null && <div className="text-[11px] text-slate-500">incl. {formatMoney(cash)} cash</div>}</div>
-      <div><div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{early ? `${extendedMove.label} · since the close` : `Gain / loss · ${rangeLabel}`}</div><div className={`text-2xl font-black ${tone}`}>{!modes ? '—' : loading ? '…' : change == null ? '—' : `${change >= 0 ? '+' : ''}${formatMoney(change)}`}<span className="ml-2 whitespace-nowrap text-base font-bold">{modes && !loading && result ? percent(changePercent, 2) : ''}</span></div><div className="mt-1 text-xs text-slate-500" title={early || late ? `The S&P 500 (SPY) ${early ? 'since the same close' : 'over the same day, including after hours'}, at its last trade within its bid and ask` : 'What the same money would have made in the S&P 500 (SPY, price only): your value at the start of the period and each deposit buy SPY on the same day'}>{early || late ? 'S&P 500' : 'S&P 500, same deposits'} <span className={`font-bold ${shownBenchmark ? shownBenchmark.percent >= 0 ? 'text-emerald-600' : 'text-red-600' : ''}`}>{shownBenchmark ? percent(shownBenchmark.percent, 2) : loadingBenchmark || loading ? '…' : '—'}</span>{shownBenchmark && modes && !loading && result && Number.isFinite(changePercent) && <span title="Your gain minus the S&P 500's, in percentage points"> · you {changePercent - shownBenchmark.percent >= 0 ? '+' : '−'}{Math.abs(changePercent - shownBenchmark.percent).toFixed(2)} pts</span>}</div>{early ? <div className="mt-1 text-xs text-slate-500" title="Each stock at its last trade, kept within its bid and ask. The official day starts at the 9:30 AM New York open.">From the official close of {formatMoney(extendedMove.official)}</div> : extendedMove && <div className="mt-1 text-xs text-slate-500" title="Included in the gain and the total value above. Each stock at its last trade, kept within its bid and ask, against the official close.">At the close {result?.change != null ? `${result.change >= 0 ? '+' : '−'}${formatMoney(Math.abs(result.change))}` : '—'} · {extendedMove.label.toLowerCase()} <span className={`font-bold ${extendedMove.amount >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>{extendedMove.amount >= 0 ? '+' : '−'}{formatMoney(Math.abs(extendedMove.amount))} ({extendedMove.percent >= 0 ? '+' : ''}{extendedMove.percent.toFixed(2)}%)</span></div>}</div>
+      <div><div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{early ? `${extendedMove.label} · since the close` : `Gain / loss · ${rangeLabel}`}</div><div className={`text-2xl font-black ${tone}`}>{!modes ? '—' : loading ? '…' : change == null ? '—' : `${change >= 0 ? '+' : ''}${formatMoney(change)}`}<span className="ml-2 whitespace-nowrap text-base font-bold">{modes && !loading && result ? percent(changePercent, 2) : ''}</span></div><div className="mt-1 text-xs text-slate-500" title={early || late ? `The S&P 500 (SPY) ${early ? 'since the same close' : 'over the same day, including after hours'}, at its last trade within its bid and ask` : 'What the same money would have made in the S&P 500 (SPY, price only): your value at the start of the period and each deposit buy SPY on the same day'}>{early || late ? 'S&P 500' : 'S&P 500, same deposits'} <span className={`font-bold ${shownBenchmark ? shownBenchmark.percent >= 0 ? 'text-emerald-600' : 'text-red-600' : ''}`}>{shownBenchmark ? percent(shownBenchmark.percent, 2) : loadingBenchmark || loading ? '…' : '—'}</span>{shownBenchmark && modes && !loading && result && Number.isFinite(changePercent) && <span title="Your gain minus the S&P 500's, in percentage points"> · you {changePercent - shownBenchmark.percent >= 0 ? '+' : '−'}{Math.abs(changePercent - shownBenchmark.percent).toFixed(2)} pts</span>}</div>{early ? <div className="mt-1 text-xs text-slate-500" title="Each stock at its last trade, kept within its bid and ask. The official day starts at the 9:30 AM New York open.">From the official close of {formatMoney(extendedMove.official)}</div> : extendedMove && <div className="mt-1 text-xs text-slate-500" title="Included in the gain and the total value above. Each stock at its last trade, kept within its bid and ask, against the official close.">At the close {result?.change != null ? `${result.change - extendedMove.amount >= 0 ? '+' : '−'}${formatMoney(Math.abs(result.change - extendedMove.amount))}` : '—'} · {extendedMove.label.toLowerCase()} <span className={`font-bold ${extendedMove.amount >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>{extendedMove.amount >= 0 ? '+' : '−'}{formatMoney(Math.abs(extendedMove.amount))} ({extendedMove.percent >= 0 ? '+' : ''}{extendedMove.percent.toFixed(2)}%)</span></div>}</div>
       <div className="text-xs text-slate-500"><div>{filterLabel} · {rows.length} positions</div>{liveUpdatedAt && <div>Live · updated {liveUpdatedAt.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</div>}{note && <div>{note}</div>}</div>
     </div>
     <div className="min-w-0">{loading ? <div className="flex h-64 items-center justify-center text-sm text-slate-500">Loading…</div> : <Chart points={chartPoints} positive={(change ?? 0) >= 0} compact fill heightClass="h-64" label="Portfolio value over the period" empty="No price history for this period." projections={projections} projectUntil={projectUntil} logScale={forecastPrefs.log} />}</div>

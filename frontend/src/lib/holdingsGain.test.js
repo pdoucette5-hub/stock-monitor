@@ -456,26 +456,3 @@ test('the previous close comes from the intraday close when the daily one is old
   const same = wpc(today, { AAA: [{ date: '2026-12-08', close: 99.5 }] }, '2026-12-09', { AAA: { date: '2026-12-08', close: 100 } })
   assert.equal(same.AAA[0].close, 99.5)
 })
-
-import { latestRowGain } from './holdingsGain.js'
-
-test('latestRowGain runs from the previous close to the after-hours quote', () => {
-  const official = { amount: 2, percent: 2, start: 100, end: 102 }
-  const result = latestRowGain(official, { price: 110, close: 102, liquid: true }, false)
-  assert.equal(result.start, 100)
-  assert.equal(result.end, 110)
-  assert.ok(Math.abs(result.percent - 10) < 1e-9)
-})
-
-test('latestRowGain measures from the last close before the open', () => {
-  const official = { amount: 2, percent: 2, start: 100, end: 102 }
-  const result = latestRowGain(official, { price: 99, close: 102, liquid: true }, true)
-  assert.equal(result.start, 102)
-  assert.ok(Math.abs(result.amount + 3) < 1e-9)
-})
-
-test('latestRowGain treats thin quotes like any other and keeps the official gain without one', () => {
-  const official = { amount: 2, percent: 2, start: 100, end: 102 }
-  assert.equal(latestRowGain(official, { price: 120, close: 102, liquid: false }, false).end, 120)
-  assert.equal(latestRowGain(official, null, false), official)
-})
