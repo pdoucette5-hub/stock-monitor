@@ -541,9 +541,20 @@ export default function Holdings() {
       .catch(() => { if (!cancelled) setEpsHistory({ ticker, history: [] }) })
     return () => { cancelled = true }
   }, [showEarnings, ticker])
+  // Today outside the regular session: the line runs on (dashed) to the
+  // latest trade, the price shown above it, when that is newer than the last
+  // sample (after 7 PM Central tonight's trades count toward the next day,
+  // which Today switches to once most stocks have them).
+  const todayPoints = useMemo(() => {
+    const quote = range === '1d' ? closedQuotes?.[ticker] : null
+    const time = quote?.traded_at ? Date.parse(quote.traded_at) / 1000 : NaN
+    const last = points.at(-1)
+    if (!(Number(quote?.price) > 0) || !Number.isFinite(time) || !last || !(time > Number(last.timestamp))) return points
+    return [...points, { date: last.date, timestamp: time, close: Number(quote.price), extended: true }]
+  }, [range, closedQuotes, ticker, points])
   const chartPoints = useMemo(() => showEarnings && epsHistory.ticker === ticker
-    ? withEarnings(points, epsHistory.history).points
-    : points, [showEarnings, epsHistory, ticker, points])
+    ? withEarnings(todayPoints, epsHistory.history).points
+    : todayPoints, [showEarnings, epsHistory, ticker, todayPoints])
   // The current forecast runs from the latest price on the chart to the
   // chosen horizon. Each past quarter gets the forecast in effect when it
   // began (the latest one saved by its first trading day), drawn from that
