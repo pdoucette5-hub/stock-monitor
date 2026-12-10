@@ -87,13 +87,20 @@ class TradingDayTests(unittest.TestCase):
             result = intraday_store.trading_day_prices(["MU", "SOFI", "AAPL"])
         self.assertEqual(result["trading_date"], "2026-12-09")
         self.assertEqual([r["close"] for r in result["series"]["MU"]], [100.0, 101.0])
-        # Two more rounds: MU and AAPL have two Thursday samples each.
-        store["MU"] += [{"timestamp": ny(9, 21, 15), "close": 98.0, "session": "overnight"}, {"timestamp": ny(9, 21, 30), "close": 97.0, "session": "overnight"}]
-        store["AAPL"].append({"timestamp": ny(9, 21, 15), "close": 98.5, "session": "overnight"})
+        # Two more rounds: MU and AAPL have two Thursday samples each, but
+        # only half an hour of them, so Today stays on Wednesday.
+        store["MU"] += [{"timestamp": ny(9, 21, 15), "close": 98.0, "session": "overnight"}, {"timestamp": ny(9, 21, 45), "close": 97.0, "session": "overnight"}]
+        store["AAPL"].append({"timestamp": ny(9, 21, 30), "close": 98.5, "session": "overnight"})
+        with mock.patch.object(intraday_store, "load_intraday_prices", return_value=store):
+            result = intraday_store.trading_day_prices(["MU", "SOFI", "AAPL"])
+        self.assertEqual(result["trading_date"], "2026-12-09")
+        # An hour of samples for MU and AAPL: Thursday.
+        store["MU"].append({"timestamp": ny(9, 22, 15), "close": 96.0, "session": "overnight"})
+        store["AAPL"].append({"timestamp": ny(9, 22), "close": 98.0, "session": "overnight"})
         with mock.patch.object(intraday_store, "load_intraday_prices", return_value=store):
             result = intraday_store.trading_day_prices(["MU", "SOFI", "AAPL"])
         self.assertEqual(result["trading_date"], "2026-12-10")
-        self.assertEqual([r["close"] for r in result["series"]["MU"]], [98.0, 97.0])
+        self.assertEqual([r["close"] for r in result["series"]["MU"]], [98.0, 97.0, 96.0])
         self.assertEqual(result["previous_close"]["SOFI"], {"date": "2026-12-09", "close": 100.0})
 
     def test_a_stock_without_todays_samples_starts_from_the_last_close(self):

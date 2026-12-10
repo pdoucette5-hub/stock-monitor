@@ -545,13 +545,17 @@ export default function Holdings() {
   // latest trade, the price shown above it, when that is newer than the last
   // sample (after 7 PM Central tonight's trades count toward the next day,
   // which Today switches to once most stocks have them).
+  // Today also starts at the previous close, like the summary chart, so a
+  // move since then (overnight, say) shows from where it began.
   const todayPoints = useMemo(() => {
-    const quote = range === '1d' ? closedQuotes?.[ticker] : null
+    if (range !== '1d') return points
+    const day = (gainHistory[ticker] || []).map((point) => point?.timestamp == null ? { ...point, label: 'Prev close' } : point)
+    const quote = closedQuotes?.[ticker]
     const time = quote?.traded_at ? Date.parse(quote.traded_at) / 1000 : NaN
-    const last = points.at(-1)
-    if (!(Number(quote?.price) > 0) || !Number.isFinite(time) || !last || !(time > Number(last.timestamp))) return points
-    return [...points, { date: last.date, timestamp: time, close: Number(quote.price), extended: true }]
-  }, [range, closedQuotes, ticker, points])
+    const last = day.at(-1)
+    if (!(Number(quote?.price) > 0) || !Number.isFinite(time) || !last || !(time > Number(last.timestamp || 0))) return day
+    return [...day, { date: sessionDay || last.date, timestamp: time, close: Number(quote.price), extended: true }]
+  }, [range, gainHistory, closedQuotes, ticker, points, sessionDay])
   const chartPoints = useMemo(() => showEarnings && epsHistory.ticker === ticker
     ? withEarnings(todayPoints, epsHistory.history).points
     : todayPoints, [showEarnings, epsHistory, ticker, todayPoints])

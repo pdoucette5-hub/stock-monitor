@@ -151,17 +151,27 @@ def _is_extended(row: dict[str, Any]) -> bool:
     return bool(row.get("session")) and row.get("session") != "regular"
 
 
+# How much of a new trading day Today needs before it shows it.
+MIN_NEW_DAY_SECONDS = 60 * 60
+
+
 def _shown_trading_date(dated: dict[str, list[dict[str, Any]]], tickers: list[str]) -> str:
-    """The newest trading day that at least half of the requested stocks (those
-    with any samples) have two or more samples for. A new day starts with one
-    round in which only some stocks have traded (the first overnight round at
-    8 PM New York time); showing it then would leave most stocks without a
-    line, so Today stays on the day before until the new one fills in."""
+    """The newest trading day for which at least half of the requested stocks
+    (those with any samples) have samples spanning an hour or more. A new day
+    starts at 8 PM New York time with a round or two of overnight samples, in
+    which only some stocks have traded; a chart of that is a straight line,
+    so Today stays on the day before (running on to the latest prices) until
+    the new day has an hour of samples."""
     wanted = [str(ticker).strip().upper() for ticker in tickers]
     rows_by_ticker = [dated[ticker] for ticker in wanted if dated.get(ticker)]
     days = sorted({row["date"] for rows in rows_by_ticker for row in rows}, reverse=True)
+
+    def spans_an_hour(rows: list[dict[str, Any]], day: str) -> bool:
+        times = [int(row["timestamp"]) for row in rows if row["date"] == day]
+        return bool(times) and max(times) - min(times) >= MIN_NEW_DAY_SECONDS
+
     for day in days:
-        covered = sum(1 for rows in rows_by_ticker if sum(1 for row in rows if row["date"] == day) >= 2)
+        covered = sum(1 for rows in rows_by_ticker if spans_an_hour(rows, day))
         if covered * 2 >= len(rows_by_ticker):
             return day
     return days[0] if days else ""
