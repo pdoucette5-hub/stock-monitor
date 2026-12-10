@@ -71,6 +71,51 @@ class TradingDayTests(unittest.TestCase):
         with mock.patch.object(intraday_store, "load_intraday_prices", return_value=store):
             self.assertEqual([r["close"] for r in intraday_store.latest_session_prices(["MU"])["MU"]], [104.0])
 
+    def test_a_new_day_waits_until_most_stocks_have_samples(self):
+        # Wednesday's after hours, then the first overnight round at 8 PM,
+        # in which only AAPL has traded.
+        wednesday = [
+            {"timestamp": ny(9, 16), "close": 100.0},
+            {"timestamp": ny(9, 19, 45), "close": 101.0, "session": "after_hours"},
+        ]
+        store = {
+            "MU": [dict(row) for row in wednesday],
+            "SOFI": [dict(row) for row in wednesday],
+            "AAPL": [dict(row) for row in wednesday] + [{"timestamp": ny(9, 21), "close": 99.0, "session": "overnight"}],
+        }
+        with mock.patch.object(intraday_store, "load_intraday_prices", return_value=store):
+            result = intraday_store.trading_day_prices(["MU", "SOFI", "AAPL"])
+        self.assertEqual(result["trading_date"], "2026-12-09")
+        self.assertEqual([r["close"] for r in result["series"]["MU"]], [100.0, 101.0])
+        # Two more rounds: MU and AAPL have two Thursday samples each.
+        store["MU"] += [{"timestamp": ny(9, 21, 15), "close": 98.0, "session": "overnight"}, {"timestamp": ny(9, 21, 30), "close": 97.0, "session": "overnight"}]
+        store["AAPL"].append({"timestamp": ny(9, 21, 15), "close": 98.5, "session": "overnight"})
+        with mock.patch.object(intraday_store, "load_intraday_prices", return_value=store):
+            result = intraday_store.trading_day_prices(["MU", "SOFI", "AAPL"])
+        self.assertEqual(result["trading_date"], "2026-12-10")
+        self.assertEqual([r["close"] for r in result["series"]["MU"]], [98.0, 97.0])
+        self.assertEqual(result["previous_close"]["SOFI"], {"date": "2026-12-09", "close": 100.0})
+
+    def test_a_stock_without_todays_samples_starts_from_the_last_close(self):
+        # SOFI has no Thursday samples yet and the daily history ends on
+        # Tuesday: its line ends on Wednesday's close from the samples.
+        from backend.routers import prices
+        day = {
+            "trading_date": "2026-12-10",
+            "series": {"MU": [{"timestamp": ny(9, 21), "close": 98.0}, {"timestamp": ny(9, 21, 15), "close": 97.0}], "SOFI": []},
+            "previous_close": {"MU": {"date": "2026-12-09", "close": 100.0}, "SOFI": {"date": "2026-12-09", "close": 13.33}},
+        }
+        daily = {"price_series": {"SOFI": [{"date": "2026-12-07", "close": 12.69}, {"date": "2026-12-08", "close": 13.08}]}}
+        with mock.patch.object(prices, "trading_day_prices", return_value=day), mock.patch.object(prices, "get_price_comparison_response", return_value=daily):
+            result = prices.get_price_comparison("MU,SOFI", "1d")
+        self.assertEqual([p["close"] for p in result["series"]["SOFI"]], [12.69, 13.08, 13.33])
+        self.assertEqual(result["series"]["MU"], day["series"]["MU"])
+        # Once the daily history has Wednesday's close it is not added twice.
+        daily["price_series"]["SOFI"].append({"date": "2026-12-09", "close": 13.33})
+        with mock.patch.object(prices, "trading_day_prices", return_value=day), mock.patch.object(prices, "get_price_comparison_response", return_value=daily):
+            result = prices.get_price_comparison("MU,SOFI", "1d")
+        self.assertEqual([p["close"] for p in result["series"]["SOFI"]], [12.69, 13.08, 13.33])
+
 
 if __name__ == "__main__":
     unittest.main()

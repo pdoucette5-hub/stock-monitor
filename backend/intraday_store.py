@@ -136,7 +136,7 @@ def latest_session_prices(tickers: list[str]) -> dict[str, list[dict[str, Any]]]
 
 
 def trading_date(timestamp: int) -> str:
-    """The trading day a sample belongs to: the overnight session (from 9 PM
+    """The trading day a sample belongs to: the overnight session (from 8 PM
     New York time) counts toward the next weekday, like Nasdaq's own date."""
     local = datetime.fromtimestamp(int(timestamp), tz=MARKET_TZ)
     day = local.date()
@@ -151,10 +151,27 @@ def _is_extended(row: dict[str, Any]) -> bool:
     return bool(row.get("session")) and row.get("session") != "regular"
 
 
+def _shown_trading_date(dated: dict[str, list[dict[str, Any]]], tickers: list[str]) -> str:
+    """The newest trading day that at least half of the requested stocks (those
+    with any samples) have two or more samples for. A new day starts with one
+    round in which only some stocks have traded (the first overnight round at
+    8 PM New York time); showing it then would leave most stocks without a
+    line, so Today stays on the day before until the new one fills in."""
+    wanted = [str(ticker).strip().upper() for ticker in tickers]
+    rows_by_ticker = [dated[ticker] for ticker in wanted if dated.get(ticker)]
+    days = sorted({row["date"] for rows in rows_by_ticker for row in rows}, reverse=True)
+    for day in days:
+        covered = sum(1 for rows in rows_by_ticker if sum(1 for row in rows if row["date"] == day) >= 2)
+        if covered * 2 >= len(rows_by_ticker):
+            return day
+    return days[0] if days else ""
+
+
 def trading_day_prices(tickers: list[str]) -> dict[str, Any]:
-    """Today's chart: every sample of the latest trading day, from the
-    overnight session (9 PM the evening before) through pre-market, the
-    regular session and after hours (to 8 PM). Extended-hours samples carry
+    """Today's chart: every sample of the latest trading day (see
+    _shown_trading_date), from the overnight session (8 PM the evening
+    before) through pre-market, the regular session and after hours (to
+    8 PM). Extended-hours samples carry
     `session` (see extended_quotes); a
     sample outside the regular session without one (VENU's Nasdaq trade) is
     left out. Each sample's `date` is its trading day.
@@ -172,7 +189,7 @@ def trading_day_prices(tickers: list[str]) -> dict[str, Any]:
             if regular or _is_extended(row):
                 kept.append({**row, "date": trading_date(row["timestamp"]), **({} if regular else {"session": row["session"]})})
         dated[ticker] = kept
-    day = max((row["date"] for rows in dated.values() for row in rows), default="")
+    day = _shown_trading_date(dated, tickers)
     series: dict[str, list[dict[str, Any]]] = {}
     previous: dict[str, dict[str, Any]] = {}
     for ticker in tickers:

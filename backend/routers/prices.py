@@ -174,12 +174,19 @@ def get_price_comparison(
                 # shows its daily closes, only those before the trading day,
                 # so a close is never placed at the start of the day.
                 trading_date = day["trading_date"] or ""
+
+                def closes_before(ticker: str) -> list[dict[str, Any]]:
+                    closes = [point for point in daily_fallback.get(ticker, []) if str(point.get("date") or "")[:10] < trading_date]
+                    # The daily history gets the day's close hours later
+                    # (around 9 PM New York time); until then end on the
+                    # close the samples have, not the day before's.
+                    previous = day["previous_close"].get(ticker)
+                    if previous and (not closes or str(closes[-1].get("date") or "")[:10] < previous["date"]):
+                        closes.append({"date": previous["date"], "close": previous["close"]})
+                    return closes
+
                 price_series = {
-                    ticker: (
-                        points
-                        if len(points) >= 2
-                        else [point for point in daily_fallback.get(ticker, []) if str(point.get("date") or "")[:10] < trading_date]
-                    )
+                    ticker: points if len(points) >= 2 else closes_before(ticker)
                     for ticker, points in price_series.items()
                 }
                 return {
