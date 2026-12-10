@@ -705,15 +705,21 @@ function HoldingsSummary({ rows, history, benchmarkPoints, benchmarkAll, beforeO
       // "Now" is the latest live update (or the page load), kept just after
       // the last sample: never before it, which would bend the line back on
       // itself once newer samples arrive, and no more than 15 minutes after
-      // it, so the chart does not stretch flat into the evening.
+      // it, so the chart does not stretch flat into the evening. Outside the
+      // regular session it is the latest trade among the quotes (the value
+      // is at those prices), so tonight's overnight move shows when it
+      // happened, and a weekend still ends at Friday evening's last trade.
       const lastStamp = Math.max(0, ...(result?.series || []).map((item) => Number(item.key.split('T')[1]) || 0))
       const latest = liveUpdatedAt ? liveUpdatedAt.getTime() / 1000 : state.loadedAt
-      const now = range === '1d' ? (lastStamp ? Math.min(Math.max(latest || 0, lastStamp + 60), lastStamp + 15 * 60) : latest) : null
+      const traded = Math.max(0, ...Object.values(quotes || {}).map((quote) => (Date.parse(quote?.traded_at) / 1000) || 0))
+      const now = range !== '1d' ? null
+        : lastStamp && traded > lastStamp ? traded
+        : lastStamp ? Math.min(Math.max(latest || 0, lastStamp + 60), lastStamp + 15 * 60) : latest
       return { date: sessionDay || localDate(), timestamp: now, close: point.value }
     }
     const [day, stamp] = point.key.split('T')
     return { date: day, timestamp: stamp ? Number(stamp) : null, close: point.value, label: range === '1d' && !stamp ? 'Prev close' : undefined, extended: range === '1d' && Boolean(stamp) && !isRegularTime(Number(stamp)) }
-  })), [result, range, state.loadedAt, liveUpdatedAt, sessionDay])
+  })), [result, range, state.loadedAt, liveUpdatedAt, sessionDay, quotes])
   const cash = result?.cashEnd ?? null
   // The same in every range: each stock at its latest price, plus cash.
   const totalValue = stockValue + (cash || 0)
