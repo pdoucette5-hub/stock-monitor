@@ -265,7 +265,12 @@ function Chart({ points, positive, signed = false, compact = false, fill = false
     ? [
         ...valid.flatMap((point, index) => point?.label ? [{ px: x(index), label: point.label, key: `label-${index}` }] : []),
         ...roundTimeTicks(domainStart, domainEnd).map((tick) => ({ ...tick, px: xTime(tick.time) })),
-      ].filter((tick, index, all) => tick.key.startsWith('label') || !all.some((other) => other.key.startsWith('label') && Math.abs(other.px - tick.px) < 70))
+      ].reduce((kept, tick) => {
+        // Keep labelled points; drop a time whose text would touch a kept label.
+        const span = (t) => { const w = String(t.label).length * 6.5; const anchor = t.px <= left + 1 ? 0 : t.px > width - right - 40 ? 1 : 0.5; return [t.px - w * anchor, t.px + w * (1 - anchor)] }
+        const [a, b] = span(tick)
+        return tick.key.startsWith('label') || !kept.some((other) => { const [c, d] = span(other); return a < d + 10 && c < b + 10 }) ? [...kept, tick] : kept
+      }, [])
     : Array.from({ length: Math.min(7, valid.length) }, (_, i) => Math.round((i * (valid.length - 1)) / (Math.min(7, valid.length) - 1))).map((index) => ({ px: x(index), label: axisDate(valid[index]), key: `${valid[index].timestamp || valid[index].date}-${index}` }))
   const hover = hoveredIndex == null ? null : valid[hoveredIndex]
   const hoverX = hover ? x(hoveredIndex) : 0; const hoverY = hover ? y(Number(hover.close)) : 0
