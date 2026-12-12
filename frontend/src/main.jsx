@@ -18,7 +18,8 @@ createRoot(document.getElementById('root')).render(
   </StrictMode>,
 )
 
-// Lets the site be installed as an app (home screen / its own window).
-if ('serviceWorker' in navigator && import.meta.env.PROD) {
+// Lets the site be installed as an app (home screen / its own window) and
+// receive price alerts.
+if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}))
 }

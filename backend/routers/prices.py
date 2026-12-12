@@ -276,6 +276,10 @@ def sample_intraday_prices(
         raise HTTPException(status_code=403, detail="Invalid import secret")
 
     shares_by_mode = build_management_snapshot()["shares_by_mode"]
+    managed = {ticker for ticker, shares in shares_by_mode.items() if float(shares.get("managed", 0.0)) > 0}
+    # Each managed holding's latest price and the close its move is measured
+    # from, for the price alerts.
+    alert_quotes: list[dict[str, Any]] = []
     # SPY and ONEQ are sampled too, so Today can compare and chart the indexes.
     tickers = sorted(
         {
@@ -318,6 +322,8 @@ def sample_intraday_prices(
                     sample = future.result()
                     if sample["close"] > 0:
                         samples.append(sample)
+                        if ticker in managed and sample.get("previous_close"):
+                            alert_quotes.append({"ticker": ticker, "price": sample["close"], "reference_close": sample["previous_close"], "session": "regular"})
                 except Exception as exc:
                     errors[ticker] = str(exc)
     extended_count = 0
@@ -329,6 +335,10 @@ def sample_intraday_prices(
             if quote.get("price"):
                 samples.append({"ticker": ticker, "timestamp": int(now.timestamp()), "close": quote["price"], "session": session})
                 extended_count += 1
+                # Alerts only from a tight bid/ask, so one odd trade in a
+                # thin market does not set one off.
+                if ticker in managed and quote.get("liquid") and quote.get("close") and ticker not in {q["ticker"] for q in alert_quotes}:
+                    alert_quotes.append({"ticker": ticker, "price": quote["price"], "reference_close": quote["close"], "session": quote.get("session")})
 
     result = add_intraday_samples(samples)
     result["session"] = session
@@ -341,6 +351,13 @@ def sample_intraday_prices(
     result["corrected_closes"] = [f"{row['ticker']} {row['date']}" for row in corrections]
     # Holdings prices use the newest sample, so drop the cached view.
     invalidate_response_cache()
+    try:
+        from backend.push_alerts import check_and_send
+
+        result["alerts"] = check_and_send(alert_quotes)
+    except Exception as exc:  # alerts must never fail the price sample
+        print(f"Price alerts failed: {exc}")
+        result["alerts"] = {"error": str(exc)}
     return {"status": "ok", **result, "requested": len(tickers), "errors": errors}
 
 

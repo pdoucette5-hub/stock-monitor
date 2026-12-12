@@ -13,6 +13,7 @@ import Compression from './pages/Compression'
 import Forecasts from './pages/Forecasts'
 import Compensation from './pages/Compensation'
 import { useAuth } from './auth/AuthContext'
+import PriceAlertsButton from './components/PriceAlertsButton'
 
 function navClass({ isActive }) {
   return [
@@ -102,6 +103,7 @@ export default function App() {
                 </NavLink>
               </>
             )}
+            {hasFullAccess && <PriceAlertsButton />}
             <button
               type="button"
               onClick={() => setDarkMode((current) => !current)}

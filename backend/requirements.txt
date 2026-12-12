@@ -7,3 +7,4 @@ pandas>=2.3,<3
 pyyaml>=6.0,<7
 google-cloud-storage>=3.14,<4
 google-auth>=2.58,<3
+pywebpush>=2.5,<3

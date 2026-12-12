@@ -386,3 +386,16 @@ export function refreshEarningsCalendar(tickers = [], daysAhead = 180) {
     body: JSON.stringify({ tickers, days_ahead: daysAhead }),
   })
 }
+
+// Price-move push alerts (see backend/push_alerts.py).
+export function fetchPushConfig(endpoint) {
+  return request(`/api/push/config${endpoint ? `?endpoint=${encodeURIComponent(endpoint)}` : ''}`)
+}
+
+export function subscribePush(subscription) {
+  return request('/api/push/subscribe', { method: 'POST', body: JSON.stringify(subscription) })
+}
+
+export function unsubscribePush(endpoint) {
+  return request('/api/push/unsubscribe', { method: 'POST', body: JSON.stringify({ endpoint }) })
+}

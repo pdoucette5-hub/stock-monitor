@@ -20,6 +20,7 @@ from backend.routers import (
     performance,
     portfolio,
     prices,
+    push,
     system,
     tickers,
     transactions,
@@ -50,7 +51,7 @@ app.middleware("http")(require_google_auth)
 # Route order matters where two URL patterns can match the same request.
 # Within each router the original order is kept (for example
 # POST /api/transactions/import stays ahead of POST /api/transactions/{ticker}).
-for module in (system, tickers, fundamentals, news, performance, prices, transactions, portfolio):
+for module in (system, tickers, fundamentals, news, performance, prices, push, transactions, portfolio):
     app.include_router(module.router)
 
 # The frontend catch-all must be registered after every API route.
