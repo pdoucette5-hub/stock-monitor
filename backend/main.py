@@ -62,8 +62,26 @@ if static_dir.exists():
     if assets_dir.exists():
         app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
 
+    # Files at the top of the build (favicon, manifest, service worker, icons)
+    # are served as themselves; any other path is a page of the app.
+    root_files = {
+        path.relative_to(static_dir).as_posix(): path
+        for path in static_dir.rglob("*")
+        if path.is_file() and path.name != "index.html" and assets_dir not in path.parents
+    }
+    root_file_types = {".webmanifest": "application/manifest+json", ".js": "text/javascript"}
+
     @app.get("/{rest_of_path:path}")
     async def serve_spa(rest_of_path: str):
+        root_file = root_files.get(rest_of_path)
+        if root_file is not None:
+            return FileResponse(
+                str(root_file),
+                media_type=root_file_types.get(root_file.suffix),
+                # The service worker must be re-checked on every visit so a
+                # deploy reaches the installed app.
+                headers={"Cache-Control": "no-cache"},
+            )
         if index_file.exists():
             return FileResponse(
                 str(index_file),
