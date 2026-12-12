@@ -331,6 +331,7 @@ export function periodGainFromHoldings(rows, history, trades) {
   const values = new Array(keys.length).fill(0)
   let startValue = 0
   const byTicker = {}
+  const startByTicker = {}
   for (const item of tickers) {
     // Closing price at each key, carrying the last close forward. Stocks'
     // histories can start a day or two apart (each is cut back from its own
@@ -364,7 +365,8 @@ export function periodGainFromHoldings(rows, history, trades) {
     }
     // Value on the first day of the period. A stock whose prices only begin
     // later is left out, like its gain before then (matches Performance).
-    if (closes[0] != null) startValue += held[0] * closes[0]
+    const tickerStart = closes[0] != null ? held[0] * closes[0] : 0
+    startValue += tickerStart
     let tickerGain = 0
     for (let i = 0; i < steps.length; i += 1) {
       const start = closes[i]
@@ -385,6 +387,7 @@ export function periodGainFromHoldings(rows, history, trades) {
       tickerGain += gain
     }
     byTicker[item.ticker] = tickerGain
+    startByTicker[item.ticker] = tickerStart
     closes.forEach((close, index) => { if (close != null) values[index] += held[index] * close })
   }
 
@@ -394,24 +397,22 @@ export function periodGainFromHoldings(rows, history, trades) {
   // Selling one stock to buy another adds nothing, and the result always has
   // the same sign as the dollar gain.
   const change = steps.reduce((sum, step) => sum + step.gain, 0)
-  const flows = []
-  for (const item of tickers) {
-    for (const trade of item.trades) {
-      const date = String(trade?.date || '').slice(0, 10)
-      const delta = signedShares(trade)
-      const price = Number(trade?.price_per_share)
-      if (!delta || !(date > keys[0].slice(0, 10)) || !Number.isFinite(price) || price <= 0) continue
-      flows.push({ date, amount: delta * price })
-    }
-  }
-  flows.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.amount - b.amount))
-  let running = 0
-  let peak = 0
-  for (const flow of flows) {
-    running += flow.amount
-    peak = Math.max(peak, running)
-  }
-  const invested = startValue + peak
+  const flowsOf = (item) => item.trades.flatMap((trade) => {
+    const date = String(trade?.date || '').slice(0, 10)
+    const delta = signedShares(trade)
+    const price = Number(trade?.price_per_share)
+    if (!delta || !(date > keys[0].slice(0, 10)) || !Number.isFinite(price) || price <= 0) return []
+    return [{ date, amount: delta * price }]
+  })
+  const invested = startValue + peakNetFlow(tickers.flatMap(flowsOf))
+  // Each position the same way: its gain over the money it had at work in
+  // the period, so a stock bought partway through shows its gain since then,
+  // not the stock's whole move.
+  const positions = Object.fromEntries(tickers.map((item) => {
+    const money = startByTicker[item.ticker] + peakNetFlow(flowsOf(item))
+    const positionChange = byTicker[item.ticker]
+    return [item.ticker, { change: positionChange, invested: money, percent: money > 0 ? (positionChange / money) * 100 : null }]
+  }))
   const firstKey = keys[0]
   // Running total of the gain at each key, for the summary chart.
   let gainSoFar = 0
@@ -429,8 +430,22 @@ export function periodGainFromHoldings(rows, history, trades) {
     priced: tickers.length,
     missing,
     byTicker,
+    positions,
     series,
   }
+}
+
+// The most extra money put in at any point: buys minus sale proceeds as a
+// running total, sales on a day counted before that day's buys.
+function peakNetFlow(flows) {
+  const ordered = [...flows].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.amount - b.amount))
+  let running = 0
+  let peak = 0
+  for (const flow of ordered) {
+    running += flow.amount
+    peak = Math.max(peak, running)
+  }
+  return peak
 }
 
 // Cash and dividends over a period, from /api/transactions/window.

@@ -456,3 +456,31 @@ test('the previous close comes from the intraday close when the daily one is old
   const same = wpc(today, { AAA: [{ date: '2026-12-08', close: 99.5 }] }, '2026-12-09', { AAA: { date: '2026-12-08', close: 100 } })
   assert.equal(same.AAA[0].close, 99.5)
 })
+
+test('each position gains only from when it was bought, on the money put in', () => {
+  // A year in which MU tripled, but the shares were bought near the end.
+  const history = {
+    MU: [{ date: '2025-12-11', close: 250 }, { date: '2026-09-01', close: 700 }, { date: '2026-12-11', close: 750 }],
+    AMZN: [{ date: '2025-12-11', close: 200 }, { date: '2026-09-01', close: 210 }, { date: '2026-12-11', close: 220 }],
+  }
+  const rows = [{ ticker: 'MU', shares: 10, price: 770 }, { ticker: 'AMZN', shares: 5, price: 220 }]
+  const trades = { MU: [{ date: '2026-09-01', type: 'buy', shares: 10, price_per_share: 700 }] }
+  const result = pgh(rows, history, trades)
+  // MU: bought 10 at $700, now $770 -> +$700, +10% (not the stock's +208%).
+  assert.equal(Math.round(result.positions.MU.change), 700)
+  assert.equal(result.positions.MU.invested, 7000)
+  assert.equal(result.positions.MU.percent, 10)
+  // AMZN held all year: the stock's own move, +10%.
+  assert.equal(result.positions.AMZN.change, 100)
+  assert.equal(result.positions.AMZN.percent, 10)
+})
+
+test('adding to a position counts the new money too', () => {
+  const history = { AAA: [{ date: '2026-10-01', close: 100 }, { date: '2026-10-05', close: 100 }, { date: '2026-10-09', close: 120 }] }
+  const trades = { AAA: [{ date: '2026-10-05', type: 'buy', shares: 10, price_per_share: 100 }] }
+  const result = pgh([{ ticker: 'AAA', shares: 20, price: 120 }], history, trades)
+  // 10 held from the start ($1,000) plus $1,000 added; both gained 20%.
+  assert.equal(result.positions.AAA.invested, 2000)
+  assert.equal(Math.round(result.positions.AAA.change), 400)
+  assert.equal(result.positions.AAA.percent, 20)
+})
