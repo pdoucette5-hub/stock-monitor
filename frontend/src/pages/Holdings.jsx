@@ -70,6 +70,7 @@ function percent(value, digits = 1) {
   return `${Number(value) > 0 ? '+' : ''}${Number(value).toFixed(digits)}%`
 }
 const LIVE_REFRESH_MS = 5 * 60 * 1000
+const LIVE_MIN_GAP_MS = 60 * 1000
 // The S&P 500 (through SPY), shown under the portfolio gain for the same period.
 const BENCHMARK = 'SPY'
 // Index funds charted at the bottom of the page.
@@ -423,12 +424,18 @@ export default function Holdings() {
   }, [range, tickerList, fetchList])
   // Today: while the US market is open and the page is visible, take a new
   // price sample every 5 minutes and reload today's prices, so the summary
-  // and charts keep up. The latest sample becomes each stock's price.
+  // and charts keep up. The latest sample becomes each stock's price. It also
+  // runs on opening the page and on coming back to it (phones pause timers in
+  // the background), unless the last update was under a minute ago.
+  const lastLiveUpdate = useRef(0)
   useEffect(() => {
     if (!full || !tickerList) return undefined
     let cancelled = false
+    let running = false
     const update = async () => {
-      if (document.hidden || !usMarketOpen()) return
+      if (document.hidden || !usMarketOpen() || running) return
+      if (Date.now() - lastLiveUpdate.current < LIVE_MIN_GAP_MS) return
+      running = true; lastLiveUpdate.current = Date.now()
       try {
         await refreshIntradayPrices()
         const result = await fetchPriceComparison(fetchList, '1d', true)
@@ -444,11 +451,24 @@ export default function Holdings() {
         if (range === '1d') { setHistory(series); setPrevCloses(result?.previous_close || {}) }
         setLivePrices(latest); setLiveUpdatedAt(new Date())
       } catch {
-        // Keep showing the last good prices; the next update tries again.
+        // Keep showing the last good prices, and let the next try run at once.
+        lastLiveUpdate.current = 0
+      } finally {
+        running = false
       }
     }
+    const onReturn = () => { if (!document.hidden) update() }
+    update()
     const timer = setInterval(update, LIVE_REFRESH_MS)
-    return () => { cancelled = true; clearInterval(timer) }
+    document.addEventListener('visibilitychange', onReturn)
+    window.addEventListener('focus', onReturn)
+    window.addEventListener('online', onReturn)
+    return () => {
+      cancelled = true; clearInterval(timer)
+      document.removeEventListener('visibilitychange', onReturn)
+      window.removeEventListener('focus', onReturn)
+      window.removeEventListener('online', onReturn)
+    }
   }, [range, full, tickerList, fetchList])
   // Outside the regular session (after hours, overnight, pre-market): each
   // stock's latest quote against its last close, every 5 minutes while the

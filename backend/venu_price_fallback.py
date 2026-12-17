@@ -54,7 +54,7 @@ def fetch_venu_latest_trade() -> dict[str, Any] | None:
         NASDAQ_INFO_URL,
         params={"assetclass": "stocks"},
         headers=NASDAQ_HEADERS,
-        timeout=12,
+        timeout=5,
     )
     response.raise_for_status()
     data = response.json().get("data") or {}

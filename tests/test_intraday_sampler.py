@@ -52,5 +52,37 @@ class SamplerTests(unittest.TestCase):
         self.assertEqual(sorted((s["ticker"], s.get("session") or "") for s in samples), [("MU", ""), ("MU", "after_hours"), ("ONEQ", ""), ("SPY", ""), ("VENU", "")])
 
 
+class VenuSourceTests(unittest.TestCase):
+    """During the session VENU's price comes from Finnhub, with Nasdaq only as
+    a backup (Nasdaq often hangs for requests from Cloud Run)."""
+
+    def sample(self, finnhub):
+        stored = {}
+        snapshot = {"shares_by_mode": {"VENU": {"managed": 1}}}
+        with mock.patch.object(prices, "PRICE_IMPORT_SECRET", "s"), \
+             mock.patch.object(prices, "datetime", clock(11, 0)), \
+             mock.patch.object(prices, "build_management_snapshot", return_value=snapshot), \
+             mock.patch.object(prices, "_finnhub_quote", side_effect=finnhub), \
+             mock.patch("backend.venu_price_fallback.fetch_venu_latest_trade", return_value={"fetched_at": "2026-12-08T11:00:00-05:00", "close": 1.2, "previous_close": 1.1}) as nasdaq, \
+             mock.patch.object(prices, "add_intraday_samples", side_effect=lambda samples: stored.setdefault("samples", samples) and {"sample_count": len(samples)}), \
+             mock.patch.object(prices, "previous_close_corrections", return_value=[]), \
+             mock.patch.object(prices, "invalidate_response_cache"), \
+             mock.patch("backend.push_alerts.check_and_send", return_value={}):
+            prices.sample_intraday_prices(x_import_secret="s")
+        venu = next(s for s in stored["samples"] if s["ticker"] == "VENU")
+        return venu["close"], nasdaq.called
+
+    def test_finnhub_price_is_used_without_asking_nasdaq(self):
+        quote = lambda t: {"ticker": t, "timestamp": 1, "close": 0.86 if t == "VENU" else 100.0, "previous_close": 0.84}
+        self.assertEqual(self.sample(quote), (0.86, False))
+
+    def test_nasdaq_is_the_backup_when_finnhub_fails(self):
+        def quote(t):
+            if t == "VENU":
+                raise ValueError("403")
+            return {"ticker": t, "timestamp": 1, "close": 100.0, "previous_close": 99.0}
+        self.assertEqual(self.sample(quote), (1.2, True))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -304,6 +304,14 @@ def sample_intraday_prices(
 
     def fetch_quote(ticker: str) -> dict[str, Any]:
         if ticker == "VENU":
+            # Finnhub first, like every other stock. Nasdaq is the backup: it
+            # often hangs for requests from Cloud Run (since Dec 2026).
+            try:
+                sample = _finnhub_quote(ticker)
+                if sample["close"] > 0:
+                    return sample
+            except Exception as exc:
+                print(f"VENU Finnhub quote unavailable, trying Nasdaq: {exc}")
             from backend.venu_price_fallback import fetch_venu_latest_trade
 
             quote = fetch_venu_latest_trade()
