@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import TimeoutError as FuturesTimeout
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -29,6 +30,12 @@ from backend.utils import normalize_ticker
 SEC_TICKER_MAP_URL = "https://www.sec.gov/files/company_tickers.json"
 SEC_COMPANY_FACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"
 NASDAQ_EARNINGS_URL = "https://api.nasdaq.com/api/calendar/earnings"
+# The refresh asks Nasdaq for each day ahead. When Nasdaq is slow or hanging,
+# each day gives up after EARNINGS_REQUEST_SECONDS and the whole refresh after
+# EARNINGS_REFRESH_SECONDS (well inside Cloud Run's 5-minute request limit);
+# days not fetched in time keep the dates already saved.
+EARNINGS_REQUEST_SECONDS = 8
+EARNINGS_REFRESH_SECONDS = 90
 NASDAQ_ANALYST_EARNINGS_URL = "https://api.nasdaq.com/api/analyst/{ticker}/earnings-forecast"
 SEC_HEADERS = {
     "User-Agent": "stock-monitor/1.0 pdoucette5@gmail.com",
@@ -621,7 +628,7 @@ def _nasdaq_earnings_for_date(day: datetime.date) -> list[dict[str, Any]]:
         NASDAQ_EARNINGS_URL,
         params={"date": day.isoformat()},
         headers=NASDAQ_HEADERS,
-        timeout=20,
+        timeout=EARNINGS_REQUEST_SECONDS,
     )
     response.raise_for_status()
     payload = response.json()
@@ -706,18 +713,19 @@ def refresh_earnings_calendar(tickers: list[str], days_ahead: int = 180) -> dict
     dates = [today + timedelta(days=offset) for offset in range(days + 1)]
     found: dict[str, dict[str, Any]] = {}
 
-    with ThreadPoolExecutor(max_workers=8) as executor:
-        futures = {
-            executor.submit(_nasdaq_earnings_for_date, day): day
-            for day in dates
-        }
-        for future in as_completed(futures):
+    fetched_days: set[str] = set()
+    first_error = ""
+    executor = ThreadPoolExecutor(max_workers=8)
+    futures = {executor.submit(_nasdaq_earnings_for_date, day): day for day in dates}
+    try:
+        for future in as_completed(futures, timeout=EARNINGS_REFRESH_SECONDS):
             day = futures[future]
             try:
                 rows = future.result()
             except Exception as exc:
-                errors.append({"ticker": "*", "error": f"{day.isoformat()}: {exc}"})
+                first_error = first_error or f"{day.isoformat()}: {exc}"
                 continue
+            fetched_days.add(day.isoformat())
             for row in rows:
                 ticker = row.get("ticker")
                 if ticker in requested and (
@@ -725,10 +733,27 @@ def refresh_earnings_calendar(tickers: list[str], days_ahead: int = 180) -> dict
                     or row["next_earnings_date"] < found[ticker]["next_earnings_date"]
                 ):
                     found[ticker] = row
+    except FuturesTimeout:
+        pass
+    finally:
+        # Don't wait for requests still hanging; they end on their own timeout.
+        executor.shutdown(wait=False, cancel_futures=True)
+    missed = len(dates) - len(fetched_days)
+    if missed:
+        detail = f" (first error {first_error})" if first_error else " in time"
+        errors.append({"ticker": "*", "error": f"Nasdaq calendar: {missed} of {len(dates)} days not fetched{detail}; saved dates kept for them"})
 
+    today_text = today.isoformat()
     reported_fundamentals = load_reported_fundamentals()
     for ticker in sorted(requested):
         payload = found.get(ticker)
+        saved = stored.get(ticker) if isinstance(stored.get(ticker), dict) else None
+        saved_date = str((saved or {}).get("next_earnings_date") or "")
+        # A saved upcoming date on a day that wasn't fetched still stands
+        # unless Nasdaq gave an earlier one.
+        saved_unchecked = saved_date >= today_text and saved_date not in fetched_days
+        if saved_unchecked and (payload is None or saved_date < payload["next_earnings_date"]):
+            continue
         if payload is None:
             reported = reported_fundamentals.get(ticker)
             if isinstance(reported, dict):
@@ -743,6 +768,7 @@ def refresh_earnings_calendar(tickers: list[str], days_ahead: int = 180) -> dict
     return {
         "refreshed": refreshed,
         "errors": errors,
+        "days_missed": missed,
         "calendar": stored,
     }
 

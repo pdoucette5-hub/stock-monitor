@@ -376,7 +376,9 @@ export default function Holdings() {
     if (!full || !view || autoRefresh.current) return
     autoRefresh.current = true; const key = 'stock-monitor-earnings-last-refresh'; const last = Number(localStorage.getItem(key) || 0)
     if (Date.now() - last < 3 * 86400000) return
-    setRefreshingEarnings(true); refreshEarningsCalendar([], 120).then(() => { localStorage.setItem(key, String(Date.now())); clearPortfolioViewCache() }).catch((err) => setFormError(err.message)).finally(() => setRefreshingEarnings(false))
+    // A background job: if it fails (Nasdaq slow or down), say nothing and
+    // try again next time the page opens. The saved dates stay as they are.
+    setRefreshingEarnings(true); refreshEarningsCalendar([], 120).then(() => { localStorage.setItem(key, String(Date.now())); clearPortfolioViewCache() }).catch((err) => console.warn('Automatic earnings refresh failed:', err.message)).finally(() => setRefreshingEarnings(false))
   }, [full, load, view])
 
   const rows = useMemo(() => {
@@ -623,7 +625,7 @@ export default function Holdings() {
     }
   }
   const sync = async () => { setSyncing(true); try { const result = await syncSheetTickers(); setMessage(`Synced ${result.ticker_count ?? 0} tickers to Google Sheets.`) } catch (err) { setFormError(err.message) } finally { setSyncing(false) } }
-  const refreshEarnings = async () => { setRefreshingEarnings(true); try { const result = await refreshEarningsCalendar(); await refresh(); setMessage(`Refreshed earnings dates for ${result?.refreshed?.length ?? 0} tickers.`) } catch (err) { setFormError(err.message) } finally { setRefreshingEarnings(false) } }
+  const refreshEarnings = async () => { setRefreshingEarnings(true); try { const result = await refreshEarningsCalendar(); await refresh(); setMessage(`Refreshed earnings dates for ${result?.refreshed?.length ?? 0} tickers.${result?.days_missed ? ` Nasdaq didn't answer for ${result.days_missed} days, so their saved dates were kept.` : ''}`) } catch (err) { setFormError(err.message) } finally { setRefreshingEarnings(false) } }
   const updatePrices = async () => {
     setFormError(null); setLoadingHistory(true); clearPortfolioViewCache(); setLivePrices({}); setLiveUpdatedAt(null)
     try {
