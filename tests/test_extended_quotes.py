@@ -1,6 +1,7 @@
 """Prices outside the regular session, from Nasdaq's quote data."""
 
 import unittest
+from unittest import mock
 from datetime import datetime
 
 from backend import extended_quotes as eq
@@ -60,6 +61,56 @@ class ParseTests(unittest.TestCase):
     def test_no_quote_uses_the_last_trade(self):
         parsed = eq.parse_quote("AMD", quote("1.10", "Dec 8, 2026 4:45 PM ET", "1.16", "Dec 8, 2026 4:00 PM ET"))
         self.assertEqual((parsed["price"], parsed["liquid"], parsed["spread_pct"]), (1.1, False, None))
+
+
+def cnbc(last, last_time, ext_last=None, ext_time=None, volume="0", ext_type="POST_MKT"):
+    quote = {"symbol": "MU", "code": 0, "last": last, "last_time": last_time}
+    if ext_last is not None:
+        quote["ExtendedMktQuote"] = {"type": ext_type, "last": ext_last, "last_time": ext_time, "volume": volume}
+    return quote
+
+
+class CnbcQuoteTests(unittest.TestCase):
+    def test_after_hours_trade_against_todays_close(self):
+        parsed = eq.parse_cnbc_quote("MU", cnbc("859.81", "2026-12-17T16:00:00.000-0500", "806.70", "2026-12-17T17:40:56.680-0500", "8,298,706"))
+        self.assertEqual((parsed["price"], parsed["close"], parsed["change_pct"], parsed["session"], parsed["liquid"]), (806.70, 859.81, -6.18, "after_hours", True))
+        self.assertIsNone(parsed["spread_pct"])
+
+    def test_thin_trading_is_not_liquid(self):
+        parsed = eq.parse_cnbc_quote("VENU", cnbc("0.85", "2026-12-17T16:00:00.000-0500", "0.90", "2026-12-17T17:13:45.781-0500", "2,634"))
+        self.assertFalse(parsed["liquid"])
+
+    def test_a_trade_from_before_the_close_is_not_after_hours(self):
+        # This morning's pre-market trade, read after today's close.
+        self.assertIsNone(eq.parse_cnbc_quote("VENU", cnbc("0.851", "2026-12-17T16:00:00.292-0500", "0.90", "2026-12-17T07:13:45.781-0500", ext_type="PRE_MKT")))
+
+    def test_pre_market_against_the_last_close(self):
+        parsed = eq.parse_cnbc_quote("MU", cnbc("859.81", "2026-12-17T16:00:00.000-0500", "870.00", "2026-12-18T08:05:00.000-0500", "500,000", ext_type="PRE_MKT"))
+        self.assertEqual((parsed["session"], parsed["change_pct"]), ("pre_market", 1.19))
+
+    def test_no_extended_trade(self):
+        self.assertIsNone(eq.parse_cnbc_quote("MU", cnbc("859.81", "2026-12-17T16:00:00.000-0500")))
+
+
+class SourceOrderTests(unittest.TestCase):
+    def setUp(self):
+        eq._cache.clear()
+
+    def test_cnbc_first_and_nasdaq_only_for_tickers_cnbc_did_not_return(self):
+        mu = {"ticker": "MU", "price": 806.7}
+        with mock.patch.object(eq, "_cnbc_batch", return_value={"MU": mu, "VENU": None}) as cnbc_batch, \
+             mock.patch.object(eq, "_fetch", return_value={"ticker": "XYZ", "price": 5.0}) as nasdaq:
+            result = eq.extended_quotes(["MU", "VENU", "XYZ"])
+        self.assertEqual(sorted(result), ["MU", "XYZ"])
+        cnbc_batch.assert_called_once()
+        nasdaq.assert_called_once_with("XYZ")
+
+    def test_nasdaq_for_everything_when_cnbc_fails(self):
+        with mock.patch.object(eq, "_cnbc_batch", side_effect=RuntimeError("down")), \
+             mock.patch.object(eq, "_fetch", side_effect=lambda t: {"ticker": t, "price": 1.0}) as nasdaq:
+            result = eq.extended_quotes(["MU", "VENU"])
+        self.assertEqual(sorted(result), ["MU", "VENU"])
+        self.assertEqual(nasdaq.call_count, 2)
 
 
 if __name__ == "__main__":

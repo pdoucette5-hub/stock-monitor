@@ -22,6 +22,14 @@ print is pulled back to the quote, and a wide quote does not invent a move.
 With no quote it is the last trade. `liquid` marks a spread of at most 1%
 (large stocks are quoted within 0.01-0.2% after hours); only the move checks
 use it, so a wide quote on a small stock does not raise an alert.
+
+Since Dec 14, 2026 Nasdaq's API hangs on requests from Google Cloud (Cloud
+Run and Cloud Build alike, whatever the headers), so the first source is now
+CNBC's quote service, which answers from there and includes each stock's
+latest extended-hours trade. It gives no bid and ask, so there `liquid`
+means at least $1M traded in the extended session: a large stock's after-hours
+price, not a few stray shares (Dec 17, 2026: MU 8.3M shares, VENU 2,634).
+Tickers CNBC doesn't return fall back to Nasdaq, with a short timeout.
 """
 
 from __future__ import annotations
@@ -38,6 +46,11 @@ import requests
 MARKET_TZ = ZoneInfo("America/New_York")
 NASDAQ_INFO_URL = "https://api.nasdaq.com/api/quote/{ticker}/info"
 NASDAQ_HEADERS = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
+NASDAQ_TIMEOUT_SECONDS = 4
+CNBC_QUOTE_URL = "https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol"
+CNBC_HEADERS = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
+CNBC_BATCH = 20
+CNBC_LIQUID_DOLLARS = 1_000_000
 STAMP_FORMAT = "%b %d, %Y %I:%M %p ET"
 CACHE_SECONDS = 180
 MAX_SPREAD_PCT = 1.0
@@ -137,10 +150,82 @@ def parse_quote(ticker: str, data: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+def _cnbc_time(value: Any) -> datetime | None:
+    try:
+        return datetime.strptime(str(value), "%Y-%m-%dT%H:%M:%S.%f%z").astimezone(MARKET_TZ)
+    except ValueError:
+        return None
+
+
+def parse_cnbc_quote(ticker: str, quote: dict[str, Any]) -> dict[str, Any] | None:
+    """CNBC's quote: `last` and `last_time` are the latest regular-session
+    price (outside the session, its close); ExtendedMktQuote is the latest
+    pre-market or after-hours trade. None unless that trade is newer than the
+    close and outside the regular session."""
+    extended = quote.get("ExtendedMktQuote") or {}
+    if not extended:
+        return None
+    traded_at = _cnbc_time(extended.get("last_time"))
+    close_at = _cnbc_time(quote.get("last_time"))
+    try:
+        price = _money(extended.get("last"))
+        close = _money(quote.get("last"))
+    except ValueError:
+        return None
+    if traded_at is None or price <= 0 or close <= 0:
+        return None
+    if close_at and traded_at <= close_at:
+        return None  # nothing has traded since the close
+    session = session_at(traded_at)
+    if session not in SESSION_LABELS:
+        return None
+    try:
+        volume = _money(extended.get("volume"))
+    except ValueError:
+        volume = 0.0
+    return {
+        "ticker": ticker,
+        "price": price,
+        "last_trade": price,
+        "bid": None,
+        "ask": None,
+        "spread_pct": None,
+        "liquid": volume * price >= CNBC_LIQUID_DOLLARS,
+        "volume": int(volume),
+        "close": close,
+        "close_at": close_at.isoformat() if close_at else None,
+        "change_pct": round((price / close - 1) * 100, 2),
+        "traded_at": traded_at.isoformat(),
+        "session": session,
+        "label": SESSION_LABELS[session],
+        "real_time": str(quote.get("realTime") or "").lower() == "true",
+        "source": "cnbc",
+    }
+
+
+def _cnbc_batch(tickers: list[str]) -> dict[str, dict[str, Any] | None]:
+    """{ticker: parsed quote or None} for every ticker CNBC returned."""
+    response = requests.get(
+        CNBC_QUOTE_URL,
+        params={"symbols": "|".join(tickers), "requestMethod": "itv", "noform": 1, "partnerId": 2, "fund": 1, "exthrs": 1, "output": "json"},
+        headers=CNBC_HEADERS,
+        timeout=8,
+    )
+    response.raise_for_status()
+    quotes = ((response.json().get("FormattedQuoteResult") or {}).get("FormattedQuote")) or []
+    wanted = set(tickers)
+    result: dict[str, dict[str, Any] | None] = {}
+    for quote in quotes:
+        symbol = str(quote.get("symbol") or "").upper()
+        if symbol in wanted and str(quote.get("code")) == "0":
+            result[symbol] = parse_cnbc_quote(symbol, quote)
+    return result
+
+
 def _fetch(ticker: str) -> dict[str, Any] | None:
     classes = ["etf", "stocks"] if ticker in ETFS else ["stocks", "etf"]
     for asset_class in classes:
-        response = requests.get(NASDAQ_INFO_URL.format(ticker=ticker), params={"assetclass": asset_class}, headers=NASDAQ_HEADERS, timeout=10)
+        response = requests.get(NASDAQ_INFO_URL.format(ticker=ticker), params={"assetclass": asset_class}, headers=NASDAQ_HEADERS, timeout=NASDAQ_TIMEOUT_SECONDS)
         response.raise_for_status()
         data = response.json().get("data")
         if data and str(data.get("symbol") or "").upper() == ticker:
@@ -163,8 +248,17 @@ def extended_quotes(tickers: list[str]) -> dict[str, dict[str, Any]]:
             return ticker, None
 
     if stale:
-        with ThreadPoolExecutor(max_workers=min(6, len(stale))) as executor:
-            fetched = list(executor.map(load, stale))
+        fetched: list[tuple[str, dict[str, Any] | None]] = []
+        for start in range(0, len(stale), CNBC_BATCH):
+            batch = stale[start:start + CNBC_BATCH]
+            try:
+                fetched.extend(_cnbc_batch(batch).items())
+            except Exception as exc:
+                print(f"CNBC extended-hours quotes unavailable: {exc}")
+        missing = [t for t in stale if t not in {ticker for ticker, _ in fetched}]
+        if missing:
+            with ThreadPoolExecutor(max_workers=min(6, len(missing))) as executor:
+                fetched.extend(executor.map(load, missing))
         with _lock:
             for ticker, quote in fetched:
                 _cache[ticker] = (now, quote)
