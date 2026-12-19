@@ -8,6 +8,14 @@ export function formatMoney(value) {
   }).format(Number(value))
 }
 
+/** A gain or loss in whole dollars with its sign: +$1,234, -$56, $0. */
+export function formatSignedDollars(value) {
+  if (value == null || !Number.isFinite(Number(value))) return '—'
+  const rounded = Math.round(Number(value))
+  const sign = rounded > 0 ? '+' : rounded < 0 ? '-' : ''
+  return `${sign}$${Math.abs(rounded).toLocaleString('en-US')}`
+}
+
 export function formatNum(value) {
   if (value == null || Number.isNaN(Number(value))) return '—'
   return Number(value).toLocaleString(undefined, {
